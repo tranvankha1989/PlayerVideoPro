@@ -4,7 +4,7 @@ import os
 import threading
 
 APP_NAME = "PlayerzzVideo"
-APP_VERSION = "1.0.0"  # tăng số này trước mỗi lần chạy scripts\release.bat
+APP_VERSION = "1.0.1"  # tăng số này trước mỗi lần chạy scripts\release.bat
 UPDATE_REPO = "tranvankha1989/PlayerzzVideo"  # repo GitHub chứa các bản phát hành
 
 DEFAULTS = {

@@ -340,7 +340,9 @@ def remove_files_later(folder, delay_seconds=4):
     """
     files = " ".join(f'"{os.path.join(folder, name)}"' for name in OUR_FILES)
     updates = f'"{os.path.join(folder, "*.update.exe")}"'
+    # Thư mục "components" (libmpv + ffmpeg) do file cài đặt Setup đặt cạnh exe: chỉ của app, xóa luôn.
+    parts = f'"{os.path.join(folder, "components")}"'
     command = (f'ping 127.0.0.1 -n {delay_seconds + 1} >nul & del /f /q {files} {updates} >nul 2>&1 '
-               f'& rmdir "{folder}" >nul 2>&1')
+               f'& rmdir /s /q {parts} >nul 2>&1 & rmdir "{folder}" >nul 2>&1')
     verb = None if updater.folder_writable(folder) else "runas"
     return updater.shell_execute("cmd.exe", f'/c "{command}"', verb=verb)

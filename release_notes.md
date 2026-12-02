@@ -1,8 +1,8 @@
 ## Có gì mới
-- Bản đầu tiên của PlayerzzVideo.
-- Xem video, nghe nhạc hầu hết mọi định dạng; danh sách phát; nhớ vị trí đang xem; phụ đề; tốc độ phát.
-- Ghim cửa sổ trên cùng; cửa sổ nhỏ nổi trên mọi app (kéo, đổi cỡ, chỉnh độ rõ, bấm xuyên).
-- Cắt video / MP3 (cắt nhanh hoặc chính xác), chuyển video sang MP3, ghép file, chỉnh âm lượng file.
+- Icon mới cho app (nền xanh tím, nút phát, thanh đoạn cắt).
+- Gỡ cài đặt xóa luôn thư mục thành phần đi kèm file cài đặt Setup.
 
 ## Cài đặt
-Tải PlayerzzVideo.exe bên dưới, mở lên và bấm Cài đặt. Lần đầu app tải thêm khoảng 100 MB thành phần.
+Máy mới: tải PlayerzzVideo_Setup.exe ở mục "Bộ cài đặt" (đã kèm sẵn bộ phát video và FFmpeg, không cần tải thêm),
+hoặc tải PlayerzzVideo.exe bên dưới (lần đầu app tự tải thêm khoảng 112 MB).
+Máy đã cài: app tự báo có bản mới.
