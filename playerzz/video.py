@@ -191,6 +191,13 @@ class Player(QObject):
         tracks = self._get("track-list", []) or []
         return any(t.get("type") == "video" and t.get("selected") and not t.get("albumart") for t in tracks)
 
+    def video_aspect(self):
+        """Tỉ lệ rộng / cao của hình đang hiện (đã tính xoay hình); None nếu không có hình (nhạc)."""
+        w, h = self._get("dwidth", 0), self._get("dheight", 0)
+        if not (w and h) or not self.has_video():
+            return None
+        return round(w / h, 4)
+
     def tracks(self, kind):
         return [t for t in (self._get("track-list", []) or []) if t.get("type") == kind]
 

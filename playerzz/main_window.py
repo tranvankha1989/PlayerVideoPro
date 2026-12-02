@@ -323,7 +323,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.resize(1100, 660)
-        self.setMinimumSize(560, 360)
+        self.setMinimumSize(560, 300)
+        self._aspect = None  # tỉ lệ rộng / cao của video đang phát (None: nhạc / chưa mở)
         self.current = None  # đường dẫn file đang phát
         self.mini = False
         self.click_through = False
@@ -946,11 +947,38 @@ class MainWindow(QMainWindow):
             self._paused_shown = paused
             self.play_btn.setIcon(icon)
             self.overlay.bar.play_btn.setIcon(icon)
+        aspect = self.player.video_aspect() if has_file else None
+        if aspect != self._aspect:
+            self._aspect = aspect
+            self._fit_to_video()
         if has_file and self.player.eof() and not self._handled_eof:
             self._handled_eof = True
             self._on_end_of_file()
         elif has_file and not self.player.eof():
             self._handled_eof = False
+
+    def _fit_to_video(self):
+        """Mở video mới: đổi cỡ cửa sổ cho đúng tỉ lệ hình (giữ chiều rộng, giữ tâm), không còn viền đen."""
+        aspect = self._aspect
+        if not aspect or self.isMaximized() or self.isFullScreen():
+            return
+        g = self.geometry()
+        avail = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        w = g.width()
+        h = round(w / aspect)
+        if h > avail.height():
+            h = avail.height()
+            w = round(h * aspect)
+        if w > avail.width():
+            w = avail.width()
+            h = round(w / aspect)
+        if (w, h) == (g.width(), g.height()):
+            return
+        rect = QRect(0, 0, w, h)
+        rect.moveCenter(g.center())
+        rect.moveLeft(max(avail.left(), min(rect.left(), avail.right() - w + 1)))
+        rect.moveTop(max(avail.top(), min(rect.top(), avail.bottom() - h + 1)))
+        self.setGeometry(rect)
 
     def _on_end_of_file(self):
         if self.current:
@@ -1191,7 +1219,7 @@ class MainWindow(QMainWindow):
         self._set_float_bar(False)
         self.setWindowOpacity(1.0)
         self.setWindowFlags(self.BASE_FLAGS)
-        self.setMinimumSize(560, 360)
+        self.setMinimumSize(560, 300)
         geometry, maximized = self._normal_state or (None, False)
         if geometry:
             self.restoreGeometry(geometry)
@@ -1268,6 +1296,9 @@ class MainWindow(QMainWindow):
             self.tray.hide()
 
     def nativeEvent(self, event_type, message):
+        if (getattr(self, "_aspect", None) and not (self.isMaximized() or self.isFullScreen())
+                and winapi.keep_aspect_on_sizing(message, self._aspect)):
+            return True, 1
         if self.click_through and winapi.is_hotkey_message(message):
             self.set_click_through(False)
             return True, 0

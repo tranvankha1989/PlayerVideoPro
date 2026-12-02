@@ -44,6 +44,49 @@ def unregister_hotkey(hwnd):
     user32.UnregisterHotKey(int(hwnd), HOTKEY_ID)
 
 
+WM_SIZING = 0x0214
+WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT = range(1, 9)
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+
+
+def keep_aspect_on_sizing(message, aspect):
+    """Đang kéo mép / góc đổi cỡ cửa sổ: sửa khung kéo cho đúng tỉ lệ rộng / cao của video.
+    Kéo mép trái / phải thì chiều cao chạy theo, kéo mép trên / dưới thì chiều rộng chạy theo.
+    Trả về True nếu đã sửa."""
+    try:
+        msg = wintypes.MSG.from_address(int(message))
+    except (TypeError, ValueError):
+        return False
+    if msg.message != WM_SIZING or not msg.lParam or not aspect:
+        return False
+    rect = wintypes.RECT.from_address(msg.lParam)
+    edge = int(msg.wParam)
+    w, h = rect.right - rect.left, rect.bottom - rect.top
+    if edge in (WMSZ_LEFT, WMSZ_RIGHT):
+        by_height = False
+    elif edge in (WMSZ_TOP, WMSZ_BOTTOM):
+        by_height = True
+    else:  # kéo góc: chiều nào chuột kéo nhiều hơn thì theo chiều đó
+        cur = wintypes.RECT()
+        user32.GetWindowRect(msg.hWnd, ctypes.byref(cur))
+        dw = abs(w - (cur.right - cur.left))
+        dh = abs(h - (cur.bottom - cur.top))
+        by_height = dh * aspect > dw
+    if by_height:
+        new_w = round(h * aspect)
+        if edge in (WMSZ_LEFT, WMSZ_TOPLEFT, WMSZ_BOTTOMLEFT):
+            rect.left = rect.right - new_w
+        else:
+            rect.right = rect.left + new_w
+    else:
+        new_h = round(w / aspect)
+        if edge in (WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT):
+            rect.top = rect.bottom - new_h
+        else:
+            rect.bottom = rect.top + new_h
+    return True
+
+
 def is_hotkey_message(message):
     try:
         msg = wintypes.MSG.from_address(int(message))
