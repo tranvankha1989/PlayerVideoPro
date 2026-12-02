@@ -5,7 +5,7 @@ import threading
 
 APP_NAME = "PlayerVideo"  # tên hiển thị
 APP_ID = "PlayerzzVideo"  # tên nội bộ (exe, thư mục, registry): KHÔNG đổi, để máy đã cài vẫn tự cập nhật
-APP_VERSION = "1.0.1"  # tăng số này trước mỗi lần chạy scripts\release.bat
+APP_VERSION = "1.0.2"  # tăng số này trước mỗi lần chạy scripts\release.bat
 UPDATE_REPO = "tranvankha1989/PlayerzzVideo"  # repo GitHub chứa các bản phát hành
 
 DEFAULTS = {
