@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
                                QMessageBox, QProgressBar, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
 from . import ffmpeg_ops as ff
-from .ffmpeg_ops import FfmpegError, fmt_time, parse_time
+from .ffmpeg_ops import FfmpegError, fmt_time
 
 MEDIA_FILTER = ("File video / nhạc (" + " ".join(f"*{e}" for e in sorted(ff.MEDIA_EXTS)) + ");;Tất cả (*.*)")
 
@@ -183,89 +183,6 @@ def _need_ffmpeg(parent, ffmpeg):
         return True
     QMessageBox.warning(parent, "Thiếu FFmpeg", "Chưa có thành phần FFmpeg. Hãy mở lại app để tải thành phần.")
     return False
-
-
-# ------------------------------------------------------------------ cắt đoạn
-
-class CutDialog(QDialog):
-    def __init__(self, ffmpeg, path, start, end, duration, mode="fast", parent=None):
-        super().__init__(parent)
-        self.ffmpeg, self.path, self.duration = ffmpeg, path, duration
-        self.setWindowTitle("Cắt đoạn")
-        self.setMinimumWidth(480)
-        self.start_edit = QLineEdit(fmt_time(start or 0, ms=True))
-        self.end_edit = QLineEdit(fmt_time(end if end is not None else duration, ms=True))
-        self.fast = QRadioButton("Cắt nhanh, giữ nguyên chất lượng (điểm đầu video có thể lệch 1-2 giây)")
-        self.exact = QRadioButton("Cắt chính xác từng khung hình (chậm hơn, mã hóa lại video)")
-        group = QButtonGroup(self)
-        group.addButton(self.fast)
-        group.addButton(self.exact)
-        (self.exact if mode == "exact" else self.fast).setChecked(True)
-        self.also_mp3 = QCheckBox("Lưu thêm file MP3 của đoạn này")
-        is_audio = ff.is_audio_file(path)
-        if is_audio:
-            self.exact.setEnabled(False)
-            self.fast.setText("Cắt giữ nguyên chất lượng (file âm thanh cắt luôn chính xác)")
-            self.also_mp3.hide()
-        self.folder_edit, folder_row = _folder_row(self)
-        form = QFormLayout()
-        form.addRow("File:", QLabel(os.path.basename(path)))
-        form.addRow("Từ (phút:giây):", self.start_edit)
-        form.addRow("Đến (phút:giây):", self.end_edit)
-        form.addRow("Lưu vào:", folder_row)
-        lay = QVBoxLayout(self)
-        lay.addLayout(form)
-        lay.addWidget(self.fast)
-        lay.addWidget(self.exact)
-        lay.addWidget(self.also_mp3)
-        lay.addWidget(_buttons(self, "Cắt"))
-
-    def mode(self):
-        return "exact" if self.exact.isChecked() else "fast"
-
-    def accept(self):
-        start, end = parse_time(self.start_edit.text()), parse_time(self.end_edit.text())
-        if start is None or end is None:
-            QMessageBox.warning(self, "Sai thời gian", "Nhập thời gian dạng phút:giây, ví dụ 1:23 hoặc 01:02:03.5")
-            return
-        if self.duration:
-            end = min(end, self.duration)
-        if end - start < 0.1:
-            QMessageBox.warning(self, "Sai thời gian", "Điểm cuối phải sau điểm đầu.")
-            return
-        if not _need_ffmpeg(self, self.ffmpeg):
-            return
-        self.task_args = (start, end, self.mode() == "exact", self.also_mp3.isChecked(),
-                          self.folder_edit.text().strip() or None)
-        super().accept()
-
-    def task(self):
-        ffmpeg, src = self.ffmpeg, self.path
-        start, end, exact, also_mp3, folder = self.task_args
-
-        def run(report, cancel):
-            info = ff.probe(ffmpeg, src)
-            ext = ff.cut_output_ext(src, exact, info)
-            dst = ff.out_path(src, f"cat_{ff.file_tag(start)}-{ff.file_tag(end)}", ext, folder)
-            outputs = []
-            weight = 0.5 if also_mp3 and info.has_audio else 1.0
-            report(0, f"Đang cắt {os.path.basename(src)} ...")
-            error = ff.run(ff.cut_cmd(ffmpeg, src, dst, start, end, exact, info), end - start,
-                           lambda f: report(f * weight), cancel)
-            if error:
-                raise FfmpegError(error)
-            outputs.append(dst)
-            if also_mp3 and info.has_audio and not cancel.is_set():
-                mp3 = ff.out_path(src, f"cat_{ff.file_tag(start)}-{ff.file_tag(end)}", ".mp3", folder)
-                report(0.5, "Đang lưu MP3 ...")
-                error = ff.run(ff.mp3_cmd(ffmpeg, src, mp3, 192, start, end), end - start,
-                               lambda f: report(0.5 + f * 0.5), cancel)
-                if error:
-                    raise FfmpegError(error)
-                outputs.append(mp3)
-            return outputs
-
-        return run
 
 
 # ------------------------------------------------------------------ chuyển sang MP3

@@ -1,21 +1,26 @@
-"""Cửa sổ chính: khung video, thanh điều khiển, danh sách phát, ghim trên cùng, cửa sổ nhỏ."""
+"""Cửa sổ chính: khung video, thanh điều khiển biểu tượng, thanh tiêu đề tự ẩn, danh sách phát trượt,
+ghim trên cùng, cửa sổ nhỏ, toàn màn hình."""
 import os
 import random
 import re
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDockWidget, QFileDialog, QHBoxLayout,
-                               QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPushButton, QSlider, QStackedLayout, QSystemTrayIcon, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+                               QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
+                               QStackedLayout, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
 from . import components, ffmpeg_ops as ff, tools, winapi
 from .config import APP_NAME, APP_VERSION, should_remember
 from .ffmpeg_ops import fmt_time
+from .glyphs import glyph_icon
 from .widgets import SeekBar, Toast
 
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
-EDGE = 8  # px: vùng mép cửa sổ nhỏ dùng để kéo đổi kích thước
+EDGE = 6  # px: mép cửa sổ dùng để kéo đổi kích thước (cửa sổ không viền)
+TOP_HOT = 8  # px: rê chuột sát mép trên thì hiện thanh tiêu đề
+PANEL_W = 300
+BAR_BG = "#181a1f"
 
 
 def natural_key(text):
@@ -31,49 +36,162 @@ def media_files_in(folder):
     return sorted(files, key=lambda p: natural_key(os.path.basename(p)))
 
 
-class FloatBar(QWidget):
-    """Thanh điều khiển nổi trên video, dùng khi toàn màn hình và ở cửa sổ nhỏ."""
+def tool_button(icon, tip, slot=None, size=22, checkable=False):
+    b = QToolButton()
+    b.setIcon(glyph_icon(icon))
+    b.setIconSize(QSize(size, size))
+    b.setToolTip(tip)
+    b.setAutoRaise(True)
+    b.setCheckable(checkable)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setCursor(Qt.PointingHandCursor)
+    if slot:
+        b.clicked.connect(slot)
+    return b
 
+
+BUTTON_STYLE = """
+QToolButton { border: none; border-radius: 6px; padding: 4px; background: transparent; }
+QToolButton:hover { background: rgba(255,255,255,30); }
+QToolButton:pressed { background: rgba(255,255,255,55); }
+QToolButton:checked { background: rgba(255,196,61,45); }
+"""
+
+
+# ====================================================================== thanh tiêu đề tự ẩn
+
+class TopBar(QWidget):
+    """Thanh tiêu đề + menu tự vẽ (cửa sổ không viền). Kéo để di chuyển, bấm đúp để phóng to."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.win = window
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setObjectName("topbar")
+        self.setStyleSheet(f"#topbar {{ background: {BAR_BG}; }}" + BUTTON_STYLE +
+                           "QMenuBar { background: transparent; } QMenuBar::item { padding: 6px 10px; }"
+                           "QMenuBar::item:selected { background: rgba(255,255,255,30); border-radius: 4px; }")
+        self.setFixedHeight(34)
+        icon = QLabel()
+        icon.setPixmap(window.windowIcon().pixmap(18, 18))
+        self.menu = QMenuBar()
+        self.title = QLabel(APP_NAME)
+        self.title.setStyleSheet("color: #c9d1d9;")
+        self.title.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.update_btn = QPushButton()
+        self.update_btn.setStyleSheet("QPushButton { background: #2e7d32; color: white; padding: 2px 10px;"
+                                      "border-radius: 4px; }")
+        self.update_btn.hide()
+        self.min_btn = tool_button("minimize", "Thu nhỏ", window.showMinimized, 18)
+        self.max_btn = tool_button("maximize", "Phóng to", window.toggle_maximize, 18)
+        self.close_btn = tool_button("close", "Đóng", window.close, 18)
+        self.close_btn.setStyleSheet("QToolButton:hover { background: #c42b1c; }")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 0, 4, 0)
+        lay.setSpacing(6)
+        lay.addWidget(icon)
+        lay.addWidget(self.menu)
+        lay.addStretch(1)
+        lay.addWidget(self.title)
+        lay.addStretch(1)
+        for w in (self.update_btn, self.min_btn, self.max_btn, self.close_btn):
+            lay.addWidget(w)
+
+    def set_maximized(self, on):
+        self.max_btn.setIcon(glyph_icon("restore" if on else "maximize"))
+        self.max_btn.setToolTip("Thu về" if on else "Phóng to")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.win.windowHandle():
+            self.win.windowHandle().startSystemMove()
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.win.toggle_maximize()
+
+
+# ====================================================================== danh sách phát trượt
+
+class PlaylistPanel(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_StyledBackground)
-        self.setStyleSheet("FloatBar { background: rgba(15,17,21,200); border-radius: 8px; }"
-                           "QLabel { color: white; } QPushButton { padding: 3px 8px; }")
-        self.play_btn = QPushButton("Phát")
+        self.setObjectName("panel")
+        self.setStyleSheet(f"#panel {{ background: {BAR_BG}; border-left: 1px solid #333842; }}" + BUTTON_STYLE +
+                           "QListWidget { background: transparent; border: none; }"
+                           "QListWidget::item { padding: 5px 4px; border-radius: 4px; }"
+                           "QListWidget::item:selected { background: rgba(61,139,253,90); }")
+        title = QLabel("Danh sách phát")
+        title.setStyleSheet("font-weight: bold; padding: 4px 2px;")
+        self.list = QListWidget()
+        self.list.setDragDropMode(QListWidget.InternalMove)
+        self.list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.add_btn = tool_button("add", "Thêm file")
+        self.remove_btn = tool_button("remove", "Bỏ file đã chọn ra")
+        self.clear_btn = tool_button("trash", "Xóa hết danh sách")
+        self.repeat = QComboBox()
+        for text, key in (("Không lặp", "off"), ("Lặp 1 bài", "one"), ("Lặp cả danh sách", "all"),
+                          ("Phát ngẫu nhiên", "shuffle")):
+            self.repeat.addItem(text, key)
+        head = QHBoxLayout()
+        head.addWidget(title, 1)
+        for b in (self.add_btn, self.remove_btn, self.clear_btn):
+            head.addWidget(b)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 8, 8)
+        lay.addLayout(head)
+        lay.addWidget(self.list, 1)
+        lay.addWidget(self.repeat)
+
+
+# ====================================================================== thanh nổi (toàn màn hình, cửa sổ nhỏ)
+
+class FloatBar(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet("FloatBar { background: rgba(15,17,21,210); border-radius: 8px; }"
+                           "QLabel { color: white; }" + BUTTON_STYLE)
+        self.play_btn = tool_button("play", "Phát / tạm dừng (phím cách)", size=22)
         self.seek = SeekBar()
         self.time = QLabel("00:00 / 00:00")
-        self.opacity_label = QLabel("Độ rõ")
+        self.opacity_icon = QLabel()
+        self.opacity_icon.setPixmap(glyph_icon("opacity").pixmap(18, 18))
+        self.opacity_icon.setToolTip("Độ rõ của cửa sổ nhỏ")
         self.opacity = QSlider(Qt.Horizontal)
         self.opacity.setRange(20, 100)
         self.opacity.setFixedWidth(80)
         self.opacity.setToolTip("Độ rõ của cửa sổ nhỏ (kéo sang trái để nhìn xuyên qua)")
-        self.through_btn = QPushButton("Bấm xuyên")
-        self.through_btn.setToolTip("Chuột bấm xuyên qua video xuống app bên dưới.\nTắt bằng Ctrl + Alt + X")
-        self.exit_btn = QPushButton("Thoát")
+        self.through_btn = tool_button("through", "Bấm xuyên: chuột bấm xuống app bên dưới.\nTắt bằng Ctrl + Alt + X")
+        self.exit_btn = tool_button("exit_fullscreen", "Thoát")
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.seek, 1)
         bottom = QHBoxLayout()
         bottom.setContentsMargins(0, 0, 0, 0)
-        for w in (self.play_btn, self.time):
-            bottom.addWidget(w)
+        bottom.addWidget(self.play_btn)
+        bottom.addWidget(self.time)
         bottom.addStretch(1)
-        for w in (self.opacity_label, self.opacity, self.through_btn, self.exit_btn):
+        for w in (self.opacity_icon, self.opacity, self.through_btn, self.exit_btn):
             bottom.addWidget(w)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 4, 8, 6)
-        lay.setSpacing(2)
+        lay.setContentsMargins(8, 4, 8, 4)
+        lay.setSpacing(0)
         lay.addLayout(top)
         lay.addLayout(bottom)
 
     def set_mini(self, mini):
-        for w in (self.opacity_label, self.opacity, self.through_btn):
+        for w in (self.opacity_icon, self.opacity, self.through_btn):
             w.setVisible(mini)
-        self.exit_btn.setText("Thoát cửa sổ nhỏ" if mini else "Thoát toàn màn hình")
+        self.exit_btn.setIcon(glyph_icon("fullscreen" if mini else "exit_fullscreen"))
+        self.exit_btn.setToolTip("Về cửa sổ thường" if mini else "Thoát toàn màn hình (Esc)")
 
+
+# ====================================================================== lớp phủ trên video
 
 class Overlay(QWidget):
-    """Lớp trong suốt phủ lên video: nhận chuột (bấm, bấm đúp, lăn, kéo cửa sổ nhỏ), chữ thông báo."""
+    """Lớp trong suốt phủ lên video: bấm (phát / dừng), bấm đúp, lăn chuột, kéo cửa sổ nhỏ, chữ thông báo."""
 
     clicked = Signal()
     double_clicked = Signal()
@@ -81,7 +199,7 @@ class Overlay(QWidget):
     context_menu = Signal(QPoint)
     hovered = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent=None):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.mini = False
@@ -114,48 +232,19 @@ class Overlay(QWidget):
             width = min(width, 900)
         self.bar.setGeometry((self.width() - width) // 2, self.height() - h - margin, width, h)
 
-    def _edges(self, pos):
-        if not self.mini:
-            return Qt.Edges()
-        edges = Qt.Edges()
-        if pos.x() < EDGE:
-            edges |= Qt.LeftEdge
-        if pos.x() > self.width() - EDGE:
-            edges |= Qt.RightEdge
-        if pos.y() < EDGE:
-            edges |= Qt.TopEdge
-        if pos.y() > self.height() - EDGE:
-            edges |= Qt.BottomEdge
-        return edges
-
     def mouseMoveEvent(self, event):
-        edges = self._edges(event.position().toPoint())
-        if edges in (Qt.LeftEdge | Qt.TopEdge, Qt.RightEdge | Qt.BottomEdge):
-            self.setCursor(Qt.SizeFDiagCursor)
-        elif edges in (Qt.RightEdge | Qt.TopEdge, Qt.LeftEdge | Qt.BottomEdge):
-            self.setCursor(Qt.SizeBDiagCursor)
-        elif edges & (Qt.LeftEdge | Qt.RightEdge):
-            self.setCursor(Qt.SizeHorCursor)
-        elif edges & (Qt.TopEdge | Qt.BottomEdge):
-            self.setCursor(Qt.SizeVerCursor)
-        else:
-            self.unsetCursor()
         self.hovered.emit()
 
     def mousePressEvent(self, event):
         if event.button() != Qt.LeftButton:
             return
-        edges = self._edges(event.position().toPoint())
         handle = self.window().windowHandle()
-        if edges and handle:
-            handle.startSystemResize(edges)
-        elif self.mini and handle:
+        self._click_timer.start(QApplication.doubleClickInterval())
+        if self.mini and handle:
             self._press_global = event.globalPosition().toPoint()
-            self._click_timer.start(QApplication.doubleClickInterval())
             handle.startSystemMove()
         else:
             self._press_global = None
-            self._click_timer.start(QApplication.doubleClickInterval())
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -169,29 +258,34 @@ class Overlay(QWidget):
         self.context_menu.emit(event.globalPos())
 
 
+# ====================================================================== cửa sổ chính
+
 class MainWindow(QMainWindow):
+    BASE_FLAGS = Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint | Qt.WindowSystemMenuHint
+
     def __init__(self, settings, player_factory):
         super().__init__()
         self.settings = settings
+        self.player_factory = player_factory
+        self.setWindowFlags(self.BASE_FLAGS)
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
-        self.resize(1100, 680)
+        self.resize(1100, 660)
+        self.setMinimumSize(560, 360)
         self.current = None  # đường dẫn file đang phát
-        self.mark_a = self.mark_b = None
         self.mini = False
         self.click_through = False
         self._normal_state = None
         self._last_duration = 0.0
         self._handled_eof = False
-        self._loading_until = 0
+        self._override_cursor = None
         self.tray = None
         self.update_release = None
 
-        # ---- khung video + lớp phủ
         from .video import VideoView
 
         self.view = VideoView()
-        self.overlay = Overlay(None)
+        self.overlay = Overlay()
         video_box = QWidget()
         stack = QStackedLayout(video_box)
         stack.setStackingMode(QStackedLayout.StackAll)
@@ -201,18 +295,28 @@ class MainWindow(QMainWindow):
         video_box.setObjectName("videobox")
         video_box.setAttribute(Qt.WA_StyledBackground)
         video_box.setStyleSheet("#videobox { background: black; }")
+        self.video_box = video_box
         self.player = player_factory(self.view)
 
-        # ---- thanh điều khiển dưới
         self.controls = self._build_controls()
-        central = QWidget()
-        lay = QVBoxLayout(central)
+        root = QWidget()
+        lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(video_box, 1)
         lay.addWidget(self.controls)
-        self.setCentralWidget(central)
+        self.setCentralWidget(root)
+        self.root = root
 
+        self.panel = PlaylistPanel(root)
+        self.panel.hide()
+        self._panel_anim = QPropertyAnimation(self.panel, b"pos", self)
+        self._panel_anim.setDuration(180)
+        self._panel_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._closing_panel = False
+        self._panel_anim.finished.connect(lambda: self.panel.hide() if self._closing_panel else None)
+        self.top = TopBar(self)
+        self.top.setParent(root)
         self._build_playlist()
         self._build_menus()
         self._build_shortcuts()
@@ -220,11 +324,16 @@ class MainWindow(QMainWindow):
 
         self.timer = QTimer(self, interval=200, timeout=self._tick)
         self.timer.start()
+        self.hover_timer = QTimer(self, interval=80, timeout=self._watch_mouse)
+        self.hover_timer.start()
+        self._top_hide = QTimer(self, singleShot=True, interval=700, timeout=self._maybe_hide_top)
         self._hide_bar_timer = QTimer(self, singleShot=True, interval=2500, timeout=self._auto_hide_bar)
+        QApplication.instance().installEventFilter(self)
 
         self.player.set_volume(settings["volume"])
         self.player.set_mute(settings["muted"])
         self.volume.setValue(settings["volume"])
+        self._update_mute_icon()
         self._restore_geometry()
         self._show_idle_text()
 
@@ -233,41 +342,17 @@ class MainWindow(QMainWindow):
     def _build_controls(self):
         box = QWidget()
         box.setObjectName("controls")
+        box.setAttribute(Qt.WA_StyledBackground)
+        box.setStyleSheet("#controls { background: #1b1e23; }" + BUTTON_STYLE)
         self.seek = SeekBar()
         self.seek.seek_requested.connect(self._seek_to)
-        self.pos_label = QLabel("00:00")
-        self.dur_label = QLabel("00:00")
-        row1 = QHBoxLayout()
-        row1.addWidget(self.pos_label)
-        row1.addWidget(self.seek, 1)
-        row1.addWidget(self.dur_label)
-
-        def button(text, slot, tip=""):
-            b = QPushButton(text)
-            b.clicked.connect(slot)
-            if tip:
-                b.setToolTip(tip)
-            b.setFocusPolicy(Qt.NoFocus)
-            return b
-
-        self.play_btn = button("Phát", self.toggle_pause, "Phát / tạm dừng (phím cách)")
-        self.play_btn.setMinimumWidth(80)
-        row2 = QHBoxLayout()
-        row2.addWidget(self.play_btn)
-        row2.addWidget(button("Dừng", self.stop, "Dừng hẳn"))
-        row2.addWidget(button("Trước", self.play_prev, "Bài trước (P)"))
-        row2.addWidget(button("Sau", self.play_next, "Bài sau (N)"))
-        row2.addSpacing(8)
-        row2.addWidget(button("Điểm đầu", self.set_mark_a, "Đặt điểm đầu đoạn cắt tại vị trí đang xem (phím I)"))
-        row2.addWidget(button("Điểm cuối", self.set_mark_b, "Đặt điểm cuối đoạn cắt tại vị trí đang xem (phím O)"))
-        self.loop_ab = QCheckBox("Lặp đoạn")
-        self.loop_ab.setToolTip("Phát lặp lại đoạn từ Điểm đầu tới Điểm cuối")
-        self.loop_ab.setFocusPolicy(Qt.NoFocus)
-        self.loop_ab.toggled.connect(self._apply_ab_loop)
-        row2.addWidget(self.loop_ab)
-        row2.addWidget(button("Cắt đoạn", self.open_cut, "Cắt đoạn đã chọn ra file mới (Ctrl+X)"))
-        row2.addWidget(button("Ra MP3", self.open_mp3, "Lấy tiếng ra file MP3 (Ctrl+M)"))
-        row2.addStretch(1)
+        self.time_label = QLabel("00:00 / 00:00")
+        self.time_label.setStyleSheet("color: #c9d1d9;")
+        self.prev_btn = tool_button("prev", "Bài trước (P)", self.play_prev)
+        self.play_btn = tool_button("play", "Phát / tạm dừng (phím cách)", self.toggle_pause, size=30)
+        self.next_btn = tool_button("next", "Bài sau (N)", self.play_next)
+        self.stop_btn = tool_button("stop", "Dừng hẳn", self.stop)
+        self.edit_btn = tool_button("edit", "Chỉnh sửa: cắt video, xuất MP3 (Ctrl+E)", self.open_editor)
         self.speed = QComboBox()
         for s in SPEEDS:
             self.speed.addItem(f"{s:g}x", s)
@@ -275,76 +360,61 @@ class MainWindow(QMainWindow):
         self.speed.setToolTip("Tốc độ phát ([ chậm hơn, ] nhanh hơn)")
         self.speed.setFocusPolicy(Qt.NoFocus)
         self.speed.currentIndexChanged.connect(lambda i: self.player.set_speed(self.speed.itemData(i)))
-        row2.addWidget(self.speed)
-        self.mute_btn = button("Tắt tiếng", self.toggle_mute, "Tắt / bật tiếng (M)")
-        row2.addWidget(self.mute_btn)
+        self.mute_btn = tool_button("volume", "Tắt / bật tiếng (M)", self.toggle_mute)
         self.volume = QSlider(Qt.Horizontal)
         self.volume.setRange(0, 150)
-        self.volume.setFixedWidth(80)
+        self.volume.setFixedWidth(100)
         self.volume.setFocusPolicy(Qt.NoFocus)
-        self.volume.setToolTip("Âm lượng (mũi tên lên / xuống, lăn chuột trên video)")
         self.volume.valueChanged.connect(self._on_volume)
-        row2.addWidget(self.volume)
-        self.vol_label = QLabel("80%")
-        self.vol_label.setMinimumWidth(38)
-        row2.addWidget(self.vol_label)
+        self.pin_btn = tool_button("pin", "Ghim cửa sổ nằm trên các app khác (Ctrl+T)", self.toggle_pin,
+                                   checkable=True)
+        self.mini_btn = tool_button("mini", "Cửa sổ nhỏ nổi trên mọi app (Ctrl+N)", self.toggle_mini)
+        self.full_btn = tool_button("fullscreen", "Toàn màn hình (F)", self.toggle_fullscreen)
+        self.list_btn = tool_button("playlist", "Danh sách phát (Ctrl+L)", self.toggle_playlist, checkable=True)
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.addWidget(self.seek, 1)
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(0, 0, 0, 0)
+        row2.setSpacing(2)
+        for w in (self.prev_btn, self.play_btn, self.next_btn, self.stop_btn):
+            row2.addWidget(w)
+        row2.addSpacing(10)
+        row2.addWidget(self.time_label)
+        row2.addStretch(1)
+        row2.addWidget(self.edit_btn)
         row2.addSpacing(6)
-        self.pin_btn = button("Ghim", self.toggle_pin, "Ghim cửa sổ nằm trên các app khác (Ctrl+T)")
-        self.pin_btn.setCheckable(True)
-        row2.addWidget(self.pin_btn)
-        row2.addWidget(button("Cửa sổ nhỏ", self.toggle_mini, "Video nhỏ không viền, nổi trên mọi app (Ctrl+N)"))
-        row2.addWidget(button("Danh sách", self.toggle_playlist, "Hiện / ẩn danh sách phát (Ctrl+L)"))
-        row2.setSpacing(4)
-        box.setStyleSheet("QPushButton { padding: 3px 7px; }")
+        row2.addWidget(self.speed)
+        row2.addSpacing(6)
+        row2.addWidget(self.mute_btn)
+        row2.addWidget(self.volume)
+        row2.addSpacing(10)
+        for w in (self.pin_btn, self.mini_btn, self.full_btn, self.list_btn):
+            row2.addWidget(w)
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(10, 4, 10, 8)
-        lay.setSpacing(2)
+        lay.setContentsMargins(12, 2, 10, 6)
+        lay.setSpacing(0)
         lay.addLayout(row1)
         lay.addLayout(row2)
         return box
 
     def _build_playlist(self):
-        self.dock = QDockWidget("Danh sách phát", self)
-        self.dock.setObjectName("playlist")
-        self.dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
-        self.playlist = QListWidget()
-        self.playlist.setDragDropMode(QListWidget.InternalMove)
-        self.playlist.setSelectionMode(QListWidget.ExtendedSelection)
+        p = self.panel
+        self.playlist = p.list
+        self.repeat = p.repeat
         self.playlist.itemDoubleClicked.connect(lambda item: self.play_path(item.data(Qt.UserRole)))
-        self.playlist.setContextMenuPolicy(Qt.CustomContextMenu)
         self.playlist.customContextMenuRequested.connect(self._playlist_menu)
-        self.repeat = QComboBox()
-        for text, key in (("Không lặp", "off"), ("Lặp 1 bài", "one"), ("Lặp cả danh sách", "all"),
-                          ("Phát ngẫu nhiên", "shuffle")):
-            self.repeat.addItem(text, key)
         self.repeat.setCurrentIndex(max(0, self.repeat.findData(self.settings["repeat"])))
         self.repeat.currentIndexChanged.connect(lambda _: self.settings.update(repeat=self.repeat.currentData()))
-        add = QPushButton("Thêm")
-        add.clicked.connect(self.open_files_to_playlist)
-        remove = QPushButton("Bỏ ra")
-        remove.clicked.connect(self.remove_selected)
-        clear = QPushButton("Xóa hết")
-        clear.clicked.connect(self.playlist.clear)
-        buttons = QHBoxLayout()
-        for b in (add, remove, clear):
-            buttons.addWidget(b)
-        box = QWidget()
-        lay = QVBoxLayout(box)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.addWidget(self.playlist, 1)
-        lay.addLayout(buttons)
-        lay.addWidget(self.repeat)
-        box.setMinimumWidth(220)
-        self.dock.setWidget(box)
-        self.addDockWidget(Qt.RightDockWidgetArea, self.dock)
-        self.resizeDocks([self.dock], [270], Qt.Horizontal)
+        p.add_btn.clicked.connect(self.open_files_to_playlist)
+        p.remove_btn.clicked.connect(self.remove_selected)
+        p.clear_btn.clicked.connect(self.playlist.clear)
         for path in self.settings["playlist"]:
             if os.path.exists(path):
                 self._playlist_add(path)
-        self.dock.setVisible(bool(self.settings["playlist_visible"]))
 
     def _build_menus(self):
-        bar = self.menuBar()
+        bar = self.top.menu
         m = bar.addMenu("Tệp")
         self._act(m, "Mở file...", self.open_files, "Ctrl+O")
         self._act(m, "Mở thư mục...", self.open_folder, "Ctrl+Shift+O")
@@ -380,26 +450,20 @@ class MainWindow(QMainWindow):
         self.pin_action.setCheckable(True)
         self._act(m, "Cửa sổ nhỏ nổi trên mọi app", self.toggle_mini)
         self._act(m, "Toàn màn hình", self.toggle_fullscreen)
-        self._act(m, "Hiện / ẩn danh sách phát", self.toggle_playlist)
+        self._act(m, "Danh sách phát", self.toggle_playlist)
 
         m = bar.addMenu("Công cụ")
-        self._act(m, "Cắt đoạn đã chọn...", self.open_cut, "Ctrl+X")
-        self._act(m, "Chuyển video sang MP3...", self.open_mp3, "Ctrl+M")
+        self._act(m, "Chỉnh sửa video / MP3 (cắt, xuất MP3)...", self.open_editor, "Ctrl+E")
+        m.addSeparator()
+        self._act(m, "Chuyển nhiều file sang MP3...", self.open_mp3, "Ctrl+M")
         self._act(m, "Ghép nhiều file...", self.open_concat, "Ctrl+J")
         self._act(m, "Chỉnh âm lượng file...", self.open_volume)
-        m.addSeparator()
-        self._act(m, "Bỏ chọn đoạn cắt", self.clear_marks)
 
         m = bar.addMenu("Trợ giúp")
         self._act(m, "Phím tắt", self.show_shortcuts, "F1")
         self._act(m, "Kiểm tra cập nhật", lambda: self.check_updates(manual=True))
         self._act(m, f"Giới thiệu {APP_NAME}", self.show_about)
-
-        self.update_btn = QPushButton()
-        self.update_btn.setStyleSheet("QPushButton { background: #2e7d32; color: white; padding: 2px 10px; }")
-        self.update_btn.clicked.connect(self.show_update_dialog)
-        self.update_btn.hide()
-        bar.setCornerWidget(self.update_btn, Qt.TopRightCorner)
+        self.top.update_btn.clicked.connect(self.show_update_dialog)
 
     def _act(self, menu, text, slot, shortcut=None):
         action = QAction(text, self)
@@ -407,7 +471,7 @@ class MainWindow(QMainWindow):
         if shortcut:
             action.setShortcut(QKeySequence(shortcut))
         menu.addAction(action)
-        self.addAction(action)  # phím tắt vẫn chạy khi ẩn thanh menu (toàn màn hình, cửa sổ nhỏ)
+        self.addAction(action)  # phím tắt vẫn chạy khi thanh tiêu đề đang ẩn
         return action
 
     def _build_shortcuts(self):
@@ -418,8 +482,7 @@ class MainWindow(QMainWindow):
             "L": lambda: self.seek_rel(10), "J": lambda: self.seek_rel(-10),
             "Up": lambda: self.change_volume(5), "Down": lambda: self.change_volume(-5),
             "M": self.toggle_mute, "F": self.toggle_fullscreen, "Return": self.toggle_fullscreen,
-            "Escape": self.escape, "N": self.play_next, "P": self.play_prev,
-            "I": self.set_mark_a, "O": self.set_mark_b, "Home": lambda: self._seek_to(0),
+            "Escape": self.escape, "N": self.play_next, "P": self.play_prev, "Home": lambda: self._seek_to(0),
             "[": lambda: self.step_speed(-1), "]": lambda: self.step_speed(1), "Backspace": self.reset_speed,
             ".": lambda: self.player.frame_step(True), ",": lambda: self.player.frame_step(False),
             "Ctrl+T": self.toggle_pin, "Ctrl+N": self.toggle_mini, "Ctrl+L": self.toggle_playlist,
@@ -440,6 +503,161 @@ class MainWindow(QMainWindow):
         o.bar.opacity.setValue(int(self.settings["mini_opacity"]))
         o.bar.opacity.valueChanged.connect(self._on_opacity)
         o.bar.through_btn.clicked.connect(lambda: self.set_click_through(True))
+
+    # ================================================================== bố cục lớp nổi
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._layout_overlays()
+        self.top.set_maximized(self.isMaximized())
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange:
+            self.top.set_maximized(self.isMaximized())
+        super().changeEvent(event)
+
+    def _video_height(self):
+        return self.root.height() - (self.controls.sizeHint().height() if self.controls.isVisible() else 0)
+
+    def _panel_height(self):
+        return self._video_height() - self.top.height()  # nằm dưới thanh tiêu đề để không bị che
+
+    def _layout_overlays(self):
+        w = self.root.width()
+        self.top.setGeometry(0, 0, w, self.top.height())
+        if self.panel.isVisible() and self._panel_anim.state() != QPropertyAnimation.Running:
+            self.panel.setGeometry(w - PANEL_W, self.top.height(), PANEL_W, self._panel_height())
+        self.top.raise_()
+
+    # ================================================================== thanh tiêu đề tự ẩn, kéo mép
+
+    def _top_should_stay(self):
+        return (not self.current) or QApplication.activePopupWidget() is not None or self.top.menu.activeAction()
+
+    def _watch_mouse(self):
+        if self.isFullScreen() or self.mini:
+            if self.top.isVisible():
+                self.top.hide()
+            self._set_edge_cursor(Qt.Edges())
+            if self.mini:
+                self._set_edge_cursor(self._edges_at(QCursor.pos()))
+            return
+        pos = self.mapFromGlobal(QCursor.pos())
+        inside = self.rect().contains(pos)
+        if self._top_should_stay():
+            self._show_top()
+        elif inside and (pos.y() < TOP_HOT or (self.top.isVisible() and pos.y() < self.top.height())):
+            self._show_top()
+        elif self.top.isVisible() and not self._top_hide.isActive():
+            self._top_hide.start()
+        self._set_edge_cursor(self._edges_at(QCursor.pos()))
+
+    def _show_top(self):
+        self._top_hide.stop()
+        if not self.top.isVisible():
+            self.top.show()
+            self.top.raise_()
+
+    def _maybe_hide_top(self):
+        if self._top_should_stay():
+            return
+        pos = self.mapFromGlobal(QCursor.pos())
+        if self.rect().contains(pos) and pos.y() < self.top.height():
+            return
+        self.top.hide()
+
+    def _edges_at(self, global_pos):
+        if self.isMaximized() or self.isFullScreen():
+            return Qt.Edges()
+        pos = self.mapFromGlobal(global_pos)
+        if not self.rect().adjusted(-1, -1, 1, 1).contains(pos):
+            return Qt.Edges()
+        edges = Qt.Edges()
+        if pos.x() < EDGE:
+            edges |= Qt.LeftEdge
+        if pos.x() >= self.width() - EDGE:
+            edges |= Qt.RightEdge
+        if pos.y() < EDGE - 2:  # mép trên mỏng hơn để không lấn chỗ rê chuột hiện thanh tiêu đề
+            edges |= Qt.TopEdge
+        if pos.y() >= self.height() - EDGE:
+            edges |= Qt.BottomEdge
+        return edges
+
+    def _set_edge_cursor(self, edges):
+        shape = None
+        if edges in (Qt.LeftEdge | Qt.TopEdge, Qt.RightEdge | Qt.BottomEdge):
+            shape = Qt.SizeFDiagCursor
+        elif edges in (Qt.RightEdge | Qt.TopEdge, Qt.LeftEdge | Qt.BottomEdge):
+            shape = Qt.SizeBDiagCursor
+        elif edges & (Qt.LeftEdge | Qt.RightEdge):
+            shape = Qt.SizeHorCursor
+        elif edges & (Qt.TopEdge | Qt.BottomEdge):
+            shape = Qt.SizeVerCursor
+        if shape == self._override_cursor:
+            return
+        if self._override_cursor is not None:
+            QApplication.restoreOverrideCursor()
+        if shape is not None:
+            QApplication.setOverrideCursor(shape)
+        self._override_cursor = shape
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            widget = obj if isinstance(obj, QWidget) else None
+            if widget is not None and widget.window() is self:
+                edges = self._edges_at(event.globalPosition().toPoint())
+                if edges and self.windowHandle():
+                    self.windowHandle().startSystemResize(edges)
+                    return True
+                if self.panel.isVisible() and not self._inside(widget, self.panel) and widget is not self.list_btn:
+                    self.hide_playlist()
+        return super().eventFilter(obj, event)
+
+    @staticmethod
+    def _inside(widget, parent):
+        while widget is not None:
+            if widget is parent:
+                return True
+            widget = widget.parentWidget()
+        return False
+
+    def toggle_maximize(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    # ================================================================== danh sách phát trượt
+
+    def toggle_playlist(self):
+        if self.mini or self.isFullScreen():
+            return
+        self.hide_playlist() if self.panel.isVisible() else self.show_playlist()
+
+    def show_playlist(self):
+        w, y = self.root.width(), self.top.height()
+        self.panel.setGeometry(w, y, PANEL_W, self._panel_height())
+        self.panel.show()
+        self.panel.raise_()
+        self.top.raise_()
+        self._panel_anim.stop()
+        self._panel_anim.setStartValue(QPoint(w, y))
+        self._panel_anim.setEndValue(QPoint(w - PANEL_W, y))
+        self._closing_panel = False
+        self._panel_anim.start()
+        self.list_btn.setChecked(True)
+        self._highlight_current()
+
+    def hide_playlist(self):
+        if not self.panel.isVisible():
+            return
+        w = self.root.width()
+        self._panel_anim.stop()
+        self._panel_anim.setStartValue(self.panel.pos())
+        self._panel_anim.setEndValue(QPoint(w, self.top.height()))
+        self._closing_panel = True
+        self._panel_anim.start()
+        self.list_btn.setChecked(False)
 
     # ================================================================== mở / phát file
 
@@ -484,17 +702,21 @@ class MainWindow(QMainWindow):
             return
         self._remember_position()
         self.current = path
-        self.clear_marks()
         start = self.settings.resume_position(path)
         self.player.load(path, start)
         self._handled_eof = False
         self._last_duration = 0.0
         self.settings.add_recent(path)
-        self.setWindowTitle(f"{os.path.basename(path)} - {APP_NAME}")
+        self._set_title(os.path.basename(path))
         self.overlay.center_text.setText("")
         self._highlight_current()
         if start:
             self.overlay.toast.show_text(f"Xem tiếp từ {fmt_time(start)}  (phím Home: xem từ đầu)", 3500)
+
+    def _set_title(self, name):
+        text = f"{name} - {APP_NAME}" if name else APP_NAME
+        self.setWindowTitle(text)
+        self.top.title.setText(text)
 
     def _remember_position(self):
         if not self.current:
@@ -506,7 +728,7 @@ class MainWindow(QMainWindow):
         self._remember_position()
         self.player.stop()
         self.current = None
-        self.setWindowTitle(APP_NAME)
+        self._set_title("")
         self._highlight_current()
         self._show_idle_text()
 
@@ -558,6 +780,7 @@ class MainWindow(QMainWindow):
             font = item.font()
             font.setBold(i == idx)
             item.setFont(font)
+            item.setForeground(Qt.white if i != idx else Qt.yellow)
         if idx >= 0:
             self.playlist.scrollToItem(self.playlist.item(idx))
 
@@ -597,6 +820,7 @@ class MainWindow(QMainWindow):
         if item:
             path = item.data(Qt.UserRole)
             menu.addAction("Phát", lambda: self.play_path(path))
+            menu.addAction("Chỉnh sửa / cắt...", lambda: self.open_editor(path))
             menu.addAction("Chuyển sang MP3...", lambda: self.open_mp3(self._selected_paths() or [path]))
             menu.addAction("Ghép các file đã chọn...", lambda: self.open_concat(self._selected_paths()))
             menu.addAction("Mở thư mục chứa file", lambda: self._reveal(path))
@@ -608,11 +832,6 @@ class MainWindow(QMainWindow):
     def _selected_paths(self):
         rows = sorted(self.playlist.row(i) for i in self.playlist.selectedItems())
         return [self.playlist.item(r).data(Qt.UserRole) for r in rows]
-
-    def toggle_playlist(self):
-        if self.mini:
-            return
-        self.dock.setVisible(not self.dock.isVisible())
 
     def _fill_recent(self):
         self.recent_menu.clear()
@@ -658,16 +877,18 @@ class MainWindow(QMainWindow):
             self._last_duration = dur
             self.seek.set_duration(dur)
             self.overlay.bar.seek.set_duration(dur)
-            self.dur_label.setText(fmt_time(dur))
             if has_file:
                 self._update_audio_text()
         self.seek.set_position(pos)
         self.overlay.bar.seek.set_position(pos)
-        self.pos_label.setText(fmt_time(pos))
-        self.overlay.bar.time.setText(f"{fmt_time(pos)} / {fmt_time(dur)}")
-        text = "Phát" if paused else "Tạm dừng"
-        self.play_btn.setText(text)
-        self.overlay.bar.play_btn.setText(text)
+        text = f"{fmt_time(pos)} / {fmt_time(dur)}"
+        self.time_label.setText(text)
+        self.overlay.bar.time.setText(text)
+        icon = glyph_icon("play" if paused else "pause")
+        if getattr(self, "_paused_shown", None) != paused:
+            self._paused_shown = paused
+            self.play_btn.setIcon(icon)
+            self.overlay.bar.play_btn.setIcon(icon)
         if has_file and self.player.eof() and not self._handled_eof:
             self._handled_eof = True
             self._on_end_of_file()
@@ -702,7 +923,7 @@ class MainWindow(QMainWindow):
 
     def _on_volume(self, value):
         self.player.set_volume(value)
-        self.vol_label.setText(f"{value}%")
+        self.volume.setToolTip(f"Âm lượng {value}% (mũi tên lên / xuống, lăn chuột trên video)")
         self.settings.update(volume=value)
 
     def change_volume(self, delta):
@@ -715,8 +936,11 @@ class MainWindow(QMainWindow):
         muted = not self.settings["muted"]
         self.settings.update(muted=muted)
         self.player.set_mute(muted)
-        self.mute_btn.setText("Bật tiếng" if muted else "Tắt tiếng")
+        self._update_mute_icon()
         self.overlay.toast.show_text("Tắt tiếng" if muted else "Bật tiếng")
+
+    def _update_mute_icon(self):
+        self.mute_btn.setIcon(glyph_icon("mute" if self.settings["muted"] else "volume"))
 
     def step_speed(self, step):
         idx = min(len(SPEEDS) - 1, max(0, self.speed.currentIndex() + step))
@@ -727,75 +951,28 @@ class MainWindow(QMainWindow):
         self.speed.setCurrentIndex(SPEEDS.index(1.0))
         self.overlay.toast.show_text("Tốc độ 1x")
 
-    # ================================================================== đoạn cắt A-B
-
-    def set_mark_a(self):
-        if not self.player.has_file():
-            return
-        self.mark_a = self.player.position()
-        if self.mark_b is not None and self.mark_b <= self.mark_a:
-            self.mark_b = None
-        self._marks_changed(f"Điểm đầu: {fmt_time(self.mark_a, ms=True)}")
-
-    def set_mark_b(self):
-        if not self.player.has_file():
-            return
-        pos = self.player.position()
-        if self.mark_a is not None and pos <= self.mark_a:
-            self.overlay.toast.show_text("Điểm cuối phải sau điểm đầu")
-            return
-        self.mark_b = pos
-        self._marks_changed(f"Điểm cuối: {fmt_time(self.mark_b, ms=True)}")
-
-    def clear_marks(self):
-        self.mark_a = self.mark_b = None
-        self.loop_ab.setChecked(False)
-        self._marks_changed(None)
-
-    def _marks_changed(self, message):
-        self.seek.set_marks(self.mark_a, self.mark_b)
-        self.overlay.bar.seek.set_marks(self.mark_a, self.mark_b)
-        self._apply_ab_loop()
-        if message:
-            self.overlay.toast.show_text(message)
-
-    def _apply_ab_loop(self, *_):
-        on = self.loop_ab.isChecked() and self.mark_a is not None and self.mark_b is not None
-        try:
-            self.player.mpv["ab-loop-a"] = self.mark_a if on else "no"
-            self.player.mpv["ab-loop-b"] = self.mark_b if on else "no"
-        except Exception:
-            pass
-        if self.loop_ab.isChecked() and not on:
-            self.overlay.toast.show_text("Hãy đặt Điểm đầu và Điểm cuối trước")
-
     # ================================================================== công cụ
 
     def _run_tool(self, dialog, title):
         if dialog.exec():
-            progress = tools.ProgressDialog(title, dialog.task(), self)
-            progress.exec()
-            return progress.outputs
-        return []
+            tools.ProgressDialog(title, dialog.task(), self).exec()
 
-    def open_cut(self):
-        if not self.current:
-            QMessageBox.information(self, "Cắt đoạn", "Hãy mở file video hoặc nhạc trước, rồi đặt Điểm đầu và Điểm cuối.")
-            return
-        dur = self.player.duration()
-        dialog = tools.CutDialog(components.ffmpeg_path(), self.current, self.mark_a, self.mark_b, dur,
-                                 self.settings["cut_mode"], self)
+    def open_editor(self, path=None):
+        path = path if isinstance(path, str) else self.current
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Chọn video / nhạc để chỉnh sửa", self.settings["last_folder"],
+                                                  tools.MEDIA_FILTER)
+            if not path:
+                return
+        from .editor import EditorWindow
+
+        start = self.player.position() if path == self.current else 0.0
         self.player.set_pause(True)
-        if dialog.exec():
-            self.settings.update(cut_mode=dialog.mode())
-            tools.ProgressDialog("Cắt đoạn", dialog.task(), self).exec()
+        EditorWindow(self.settings, path, start, self.player_factory, self).exec()
 
     def open_mp3(self, files=None):
         files = files if isinstance(files, list) else ([self.current] if self.current else [])
-        segment = None
-        if len(files) == 1 and files[0] == self.current and (self.mark_a is not None or self.mark_b is not None):
-            segment = (self.mark_a or 0.0, self.mark_b if self.mark_b is not None else self.player.duration())
-        dialog = tools.Mp3Dialog(components.ffmpeg_path(), files, self.settings["mp3_bitrate"], segment,
+        dialog = tools.Mp3Dialog(components.ffmpeg_path(), files, self.settings["mp3_bitrate"], None,
                                  self.settings["last_folder"], self)
         if dialog.exec():
             self.settings.update(mp3_bitrate=dialog.chosen_bitrate())
@@ -803,8 +980,8 @@ class MainWindow(QMainWindow):
 
     def open_concat(self, files=None):
         files = files if isinstance(files, list) else []
-        dialog = tools.ConcatDialog(components.ffmpeg_path(), files, self.settings["last_folder"], self)
-        self._run_tool(dialog, "Ghép file")
+        self._run_tool(tools.ConcatDialog(components.ffmpeg_path(), files, self.settings["last_folder"], self),
+                       "Ghép file")
 
     def open_volume(self):
         path = self.current
@@ -857,16 +1034,14 @@ class MainWindow(QMainWindow):
         pin = menu.addAction("Ghim trên cùng", self.toggle_pin)
         pin.setCheckable(True)
         pin.setChecked(self.pin_btn.isChecked())
-        menu.addAction("Thoát cửa sổ nhỏ" if self.mini else "Cửa sổ nhỏ", self.toggle_mini)
+        menu.addAction("Về cửa sổ thường" if self.mini else "Cửa sổ nhỏ", self.toggle_mini)
         if self.mini:
             menu.addAction("Bấm xuyên (tắt bằng Ctrl + Alt + X)", lambda: self.set_click_through(True))
         else:
             menu.addAction("Thoát toàn màn hình" if self.isFullScreen() else "Toàn màn hình", self.toggle_fullscreen)
+            menu.addAction("Danh sách phát", self.toggle_playlist)
         menu.addSeparator()
-        menu.addAction("Đặt điểm đầu (I)", self.set_mark_a)
-        menu.addAction("Đặt điểm cuối (O)", self.set_mark_b)
-        menu.addAction("Cắt đoạn...", self.open_cut)
-        menu.addAction("Ra MP3...", self.open_mp3)
+        menu.addAction("Chỉnh sửa: cắt video, xuất MP3...", self.open_editor)
         sub = menu.addMenu("Phụ đề")
         self._fill_tracks(sub, "sub")
         audio = menu.addMenu("Chọn tiếng")
@@ -885,8 +1060,8 @@ class MainWindow(QMainWindow):
     def set_pinned(self, on):
         self.settings.update(always_on_top=bool(on))
         self.pin_btn.setChecked(bool(on))
+        self.pin_btn.setIcon(glyph_icon("pin_on" if on else "pin"))
         self.pin_action.setChecked(bool(on))
-        self.pin_btn.setText("Đã ghim" if on else "Ghim")
         if not self.mini:
             winapi.set_topmost(self._hwnd(), bool(on))
 
@@ -897,18 +1072,15 @@ class MainWindow(QMainWindow):
             self._leave_fullscreen()
         else:
             self._was_maximized = self.isMaximized()
-            self._dock_was_visible = self.dock.isVisible()
-            self.menuBar().hide()
+            self.hide_playlist()
+            self.top.hide()
             self.controls.hide()
-            self.dock.hide()
             self.showFullScreen()
             self._set_float_bar(True)
 
     def _leave_fullscreen(self):
         self._set_float_bar(False)
-        self.menuBar().show()
         self.controls.show()
-        self.dock.setVisible(getattr(self, "_dock_was_visible", True))
         if getattr(self, "_was_maximized", False):
             self.showMaximized()
         else:
@@ -917,6 +1089,8 @@ class MainWindow(QMainWindow):
     def escape(self):
         if self.click_through:
             self.set_click_through(False)
+        elif self.panel.isVisible():
+            self.hide_playlist()
         elif self.isFullScreen():
             self._leave_fullscreen()
         elif self.mini:
@@ -931,13 +1105,13 @@ class MainWindow(QMainWindow):
             self._enter_mini()
 
     def _enter_mini(self):
-        self._normal_state = (self.saveGeometry(), self.isMaximized(), self.dock.isVisible())
+        self._normal_state = (self.saveGeometry(), self.isMaximized())
         self.mini = True
-        self.menuBar().hide()
+        self.panel.hide()
+        self.list_btn.setChecked(False)
+        self.top.hide()
         self.controls.hide()
-        self.dock.hide()
-        self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-                            | Qt.Tool)
+        self.setWindowFlags(self.BASE_FLAGS | Qt.WindowStaysOnTopHint | Qt.Tool)
         geo = self.settings["mini_geometry"]
         rect = QRect(*geo) if geo and len(geo) == 4 else None
         if not rect or not any(s.availableGeometry().intersects(rect) for s in QApplication.screens()):
@@ -953,7 +1127,7 @@ class MainWindow(QMainWindow):
         self.setWindowOpacity(self.overlay.bar.opacity.value() / 100)
         self.show()
         self._set_float_bar(True)
-        self.overlay.toast.show_text("Kéo để di chuyển, kéo mép để đổi cỡ, bấm đúp để thoát", 3000)
+        self.overlay.toast.show_text("Kéo để di chuyển, kéo mép để đổi cỡ, bấm đúp để về cửa sổ thường", 3000)
 
     def _leave_mini(self):
         self.set_click_through(False)
@@ -962,11 +1136,10 @@ class MainWindow(QMainWindow):
         self.mini = False
         self._set_float_bar(False)
         self.setWindowOpacity(1.0)
-        self.setWindowFlags(self.windowFlags() & ~(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool))
-        self.menuBar().show()
+        self.setWindowFlags(self.BASE_FLAGS)
         self.controls.show()
-        geometry, maximized, dock_visible = self._normal_state or (None, False, True)
-        self.dock.setVisible(dock_visible)
+        self.setMinimumSize(560, 360)
+        geometry, maximized = self._normal_state or (None, False)
         if geometry:
             self.restoreGeometry(geometry)
         self.showMaximized() if maximized else self.showNormal()
@@ -1033,7 +1206,7 @@ class MainWindow(QMainWindow):
                 self.tray = QSystemTrayIcon(self.windowIcon(), self)
                 menu = QMenu(self)
                 menu.addAction("Tắt bấm xuyên", lambda: self.set_click_through(False))
-                menu.addAction("Thoát cửa sổ nhỏ", lambda: (self.set_click_through(False), self.toggle_mini()))
+                menu.addAction("Về cửa sổ thường", lambda: (self.set_click_through(False), self.toggle_mini()))
                 self.tray.setContextMenu(menu)
                 self.tray.activated.connect(lambda *_: self.set_click_through(False))
                 self.tray.setToolTip(f"{APP_NAME}: bấm để tắt bấm xuyên")
@@ -1051,8 +1224,8 @@ class MainWindow(QMainWindow):
 
     def set_update_available(self, release):
         self.update_release = release
-        self.update_btn.setText(f"Có bản mới {release.version}")
-        self.update_btn.show()
+        self.top.update_btn.setText(f"Có bản mới {release.version}")
+        self.top.update_btn.show()
 
     def check_updates(self, manual=False):
         from . import app_update
@@ -1078,11 +1251,12 @@ class MainWindow(QMainWindow):
             "[ / ]: chậm / nhanh;  Backspace: tốc độ thường",
             ", / . : lùi / tới 1 khung hình",
             "N / P: bài sau / bài trước;  Home: xem từ đầu",
-            "I / O: đặt điểm đầu / điểm cuối đoạn cắt",
-            "Ctrl+X: cắt đoạn;  Ctrl+M: ra MP3;  Ctrl+J: ghép file",
-            "Ctrl+T: ghim trên cùng;  Ctrl+N: cửa sổ nhỏ",
+            "Ctrl+E: chỉnh sửa (cắt video, xuất MP3)",
+            "Ctrl+M: chuyển nhiều file sang MP3;  Ctrl+J: ghép file",
+            "Ctrl+T: ghim trên cùng;  Ctrl+N: cửa sổ nhỏ;  Ctrl+L: danh sách phát",
             "Ctrl + Alt + X: tắt bấm xuyên (dùng được cả khi đang ở app khác)",
-            "Ctrl+L: danh sách phát;  Ctrl+S: chụp ảnh video",
+            "Ctrl+S: chụp ảnh video",
+            "Rê chuột lên mép trên cửa sổ: hiện thanh tiêu đề và menu",
         ]))
 
     def show_about(self):
@@ -1105,6 +1279,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: self.set_pinned(True))
 
     def closeEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        self.hover_timer.stop()
+        self._set_edge_cursor(Qt.Edges())
         if self.click_through:
             self.set_click_through(False)
         if self.mini:
@@ -1115,7 +1292,6 @@ class MainWindow(QMainWindow):
         self.settings.update(
             window_geometry=bytes(self.saveGeometry().toBase64()).decode("ascii"),
             playlist=self._playlist_paths(),
-            playlist_visible=self.dock.isVisible(),
         )
         self.settings.save()
         self.timer.stop()

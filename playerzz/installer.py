@@ -2,7 +2,7 @@
 
 - Chép exe vào thư mục đã chọn. Thư mục cần quyền quản trị (Program Files) thì chỉ bước chép
   chạy với quyền đó (Windows hỏi xác nhận); app vẫn chạy với quyền người dùng thường.
-- Tạo lối tắt "PlayerzzVideo" trong Start Menu và (tùy chọn) ngoài Desktop.
+- Tạo lối tắt "PlayerVideo" trong Start Menu và (tùy chọn) ngoài Desktop.
 - Thêm app vào danh sách "Mở bằng" (Open with) của các loại file video / nhạc, KHÔNG đổi app mặc định.
 - Ghi mục gỡ cài đặt để app hiện trong Settings → Apps; vị trí cài được lưu ở đó (InstallLocation).
 """
@@ -19,6 +19,7 @@ from .config import APP_NAME, APP_VERSION, UPDATE_REPO
 EXE_NAME = "PlayerzzVideo.exe"
 FOLDER_NAME = "PlayerzzVideo"
 SHORTCUT_NAME = f"{APP_NAME}.lnk"
+OLD_SHORTCUT_NAME = "PlayerzzVideo.lnk"  # tên lối tắt của bản 1.0.0 - 1.0.1
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PlayerzzVideo"
 OUR_FILES = (EXE_NAME, "app.log", "app.log.tmp")  # gỡ cài đặt chỉ xóa đúng các file này
 CSIDL_DESKTOPDIRECTORY = 0x0010
@@ -149,7 +150,9 @@ def shortcut_target(path):
 
 def remove_shortcuts(exe):
     """Xóa lối tắt Start Menu / Desktop nếu chúng trỏ tới exe của app."""
-    for path in (start_menu_shortcut(), desktop_shortcut()):
+    paths = (start_menu_shortcut(), desktop_shortcut(), os.path.join(start_menu_dir(), OLD_SHORTCUT_NAME),
+             os.path.join(desktop_dir(), OLD_SHORTCUT_NAME))
+    for path in paths:
         try:
             if os.path.exists(path) and same_path(shortcut_target(path), exe):
                 os.remove(path)
@@ -328,8 +331,27 @@ def repair():
     exe = installed_exe()
     if installed_version() != APP_VERSION:
         register(exe)
+    had_old_desktop = rename_old_shortcuts(exe)
     if not os.path.exists(start_menu_shortcut()):
         create_shortcut(start_menu_shortcut(), exe)
+    if had_old_desktop and not os.path.exists(desktop_shortcut()):
+        create_shortcut(desktop_shortcut(), exe)
+
+
+def rename_old_shortcuts(exe):
+    """App đổi tên hiển thị: xóa lối tắt tên cũ (chỉ khi trỏ tới exe của app). True nếu có lối tắt cũ ngoài Desktop."""
+    had_desktop = False
+    for folder in (start_menu_dir(), desktop_dir()):
+        old = os.path.join(folder, OLD_SHORTCUT_NAME)
+        if old.lower() == os.path.join(folder, SHORTCUT_NAME).lower():
+            continue
+        try:
+            if os.path.exists(old) and same_path(shortcut_target(old), exe):
+                os.remove(old)
+                had_desktop = had_desktop or folder == desktop_dir()
+        except OSError:
+            pass
+    return had_desktop
 
 
 def remove_files_later(folder, delay_seconds=4):

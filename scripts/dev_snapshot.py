@@ -34,26 +34,34 @@ def main():
     w.resize(1100, 650)
     w.show()
     w.add_and_play([media])
-    steps = []
+    w._playlist_add(media.replace(".mp4", ".mp3"))
+    holder = {}
 
-    def shot(name):
+    def shot(name, widget=None):
         def do():
-            img = w.grab()
-            img.save(os.path.join(out, name + ".png"))
-            print("saved", name, "pos", w.player.position(), "dur", w.player.duration(),
-                  "video", w.player.has_video(), flush=True)
+            target = widget() if callable(widget) else (widget or w)
+            target.grab().save(os.path.join(out, name + ".png"))
+            print("saved", name, flush=True)
         return do
 
-    def mark():
-        w._seek_to(2)
-        QTimer.singleShot(300, w.set_mark_a)
-        QTimer.singleShot(400, lambda: w._seek_to(5))
-        QTimer.singleShot(700, w.set_mark_b)
+    def show_top():
+        w.hover_timer.stop()
+        w._show_top()
 
-    steps += [(2500, shot("1_normal")), (100, mark), (1200, shot("2_marks")), (100, w.toggle_mini),
-              (1500, shot("3_mini")), (100, w.toggle_mini), (1200, shot("4_back")),
-              (100, w.toggle_fullscreen), (1200, shot("5_full")), (100, w.toggle_fullscreen),
-              (500, w.close), (300, app.quit)]
+    def open_editor():
+        from playerzz.editor import EditorWindow
+
+        e = EditorWindow(settings, media, 2.0, Player, w)
+        holder["e"] = e
+        e.show()
+        QTimer.singleShot(400, lambda: e.timeline.set_selection(1.5, 5.0))
+
+    steps = [(2000, shot("1_hidden_top")), (100, show_top), (400, shot("2_top")),
+             (100, w.show_playlist), (600, shot("3_playlist")), (100, w.hide_playlist),
+             (100, lambda: w.hover_timer.start()), (400, open_editor), (5000, shot("4_editor", lambda: holder["e"])),
+             (100, lambda: holder["e"].timeline.set_zoom(4, 3.0)), (500, shot("5_editor_zoom", lambda: holder["e"])),
+             (100, lambda: holder["e"].reject()), (500, w.toggle_mini), (1500, shot("6_mini")), (100, w.toggle_mini),
+             (800, w.close), (300, app.quit)]
     t = 0
     for delay, fn in steps:
         t += delay

@@ -12,14 +12,14 @@ import zipfile
 
 import requests
 
-from .config import APP_NAME, APP_VERSION, UPDATE_REPO
+from .config import APP_ID, APP_VERSION, UPDATE_REPO
 
 COMPONENTS_TAG = "components-v1"
 ZIP_NAME = "components.zip"
 REQUIRED = ("libmpv-2.dll", "ffmpeg.exe")
 BASE_URL = f"https://github.com/{UPDATE_REPO}/releases/download/{COMPONENTS_TAG}"
 ENV_DIR = "PLAYERZZ_COMPONENTS"
-USER_AGENT = f"{APP_NAME}/{APP_VERSION}"
+USER_AGENT = f"{APP_ID}/{APP_VERSION}"
 
 
 class ComponentsError(Exception):
@@ -34,7 +34,7 @@ def app_dir():
 
 def install_dir():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, APP_NAME, "components", COMPONENTS_TAG)
+    return os.path.join(base, APP_ID, "components", COMPONENTS_TAG)
 
 
 def candidate_dirs():

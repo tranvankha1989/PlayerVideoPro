@@ -3,7 +3,8 @@ import json
 import os
 import threading
 
-APP_NAME = "PlayerzzVideo"
+APP_NAME = "PlayerVideo"  # tên hiển thị
+APP_ID = "PlayerzzVideo"  # tên nội bộ (exe, thư mục, registry): KHÔNG đổi, để máy đã cài vẫn tự cập nhật
 APP_VERSION = "1.0.1"  # tăng số này trước mỗi lần chạy scripts\release.bat
 UPDATE_REPO = "tranvankha1989/PlayerzzVideo"  # repo GitHub chứa các bản phát hành
 
@@ -32,7 +33,7 @@ RESUME_MAX = 300
 
 def config_dir():
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, APP_NAME)
+    return os.path.join(base, APP_ID)
 
 
 class Settings:

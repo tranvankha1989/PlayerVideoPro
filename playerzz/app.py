@@ -15,10 +15,10 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QH
                                QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 from . import components, installer, updater
-from .config import APP_NAME, APP_VERSION, Settings, config_dir
+from .config import APP_ID, APP_NAME, APP_VERSION, Settings, config_dir
 
 log = logging.getLogger("playerzz")
-SERVER_NAME = f"{APP_NAME}-{os.environ.get('USERNAME', 'user')}"
+SERVER_NAME = f"{APP_ID}-{os.environ.get('USERNAME', 'user')}"
 
 
 def setup_logging():
@@ -227,7 +227,7 @@ def uninstall(quiet=False):
     installer.unregister()
     base = os.environ.get("LOCALAPPDATA") or ""
     if base:
-        shutil.rmtree(os.path.join(base, APP_NAME), ignore_errors=True)  # thành phần đã tải, bản cập nhật
+        shutil.rmtree(os.path.join(base, APP_ID), ignore_errors=True)  # thành phần đã tải, bản cập nhật
     installer.remove_files_later(folder)
     if not quiet:
         QMessageBox.information(None, APP_NAME, f"Đã gỡ {APP_NAME}.")
