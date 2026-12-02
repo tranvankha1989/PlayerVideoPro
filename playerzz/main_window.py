@@ -334,10 +334,10 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.playlist, 1)
         lay.addLayout(buttons)
         lay.addWidget(self.repeat)
-        box.setMinimumWidth(170)
+        box.setMinimumWidth(220)
         self.dock.setWidget(box)
         self.addDockWidget(Qt.RightDockWidgetArea, self.dock)
-        self.resizeDocks([self.dock], [260], Qt.Horizontal)
+        self.resizeDocks([self.dock], [270], Qt.Horizontal)
         for path in self.settings["playlist"]:
             if os.path.exists(path):
                 self._playlist_add(path)
