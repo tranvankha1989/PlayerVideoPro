@@ -7,3 +7,4 @@ _deps/
 *.log
 build/*.spec
 installer_output/
+CLAUDE.md
