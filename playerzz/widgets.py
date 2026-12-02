@@ -113,7 +113,7 @@ class Toast(QLabel):
     def show_text(self, text, ms=1500):
         self.setText(text)
         self.adjustSize()
-        self.move(14, 14)
+        self.move(14, 46)  # dưới thanh tiêu đề
         self.raise_()
         self.show()
         self._timer.start(ms)

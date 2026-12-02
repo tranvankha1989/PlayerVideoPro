@@ -3,10 +3,12 @@ ghim trên cùng, cửa sổ nhỏ, toàn màn hình."""
 import os
 import random
 import re
+import time
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnimation, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
+                               QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
                                QStackedLayout, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
@@ -18,7 +20,7 @@ from .widgets import SeekBar, Toast
 
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 EDGE = 6  # px: mép cửa sổ dùng để kéo đổi kích thước (cửa sổ không viền)
-TOP_HOT = 8  # px: rê chuột sát mép trên thì hiện thanh tiêu đề
+IDLE_HIDE = 3.0  # giây: đang phát mà để chuột yên trên video thì ẩn 2 thanh (như YouTube)
 PANEL_W = 300
 BAR_BG = "#181a1f"
 
@@ -56,6 +58,56 @@ QToolButton:hover { background: rgba(255,255,255,30); }
 QToolButton:pressed { background: rgba(255,255,255,55); }
 QToolButton:checked { background: rgba(255,196,61,45); }
 """
+
+
+class Fader(QObject):
+    """Hiện / ẩn một thanh bằng cách tăng / giảm dần độ rõ (không bật tắt đột ngột)."""
+
+    def __init__(self, widget, show_ms=220, hide_ms=450):
+        super().__init__(widget)
+        self.w = widget
+        self.effect = QGraphicsOpacityEffect(widget)
+        self.effect.setOpacity(1.0)
+        widget.setGraphicsEffect(self.effect)
+        self.anim = QPropertyAnimation(self.effect, b"opacity", self)
+        self.anim.setEasingCurve(QEasingCurve.InOutQuad)
+        self.anim.finished.connect(self._finished)
+        self.show_ms, self.hide_ms = show_ms, hide_ms
+        self.shown = True
+
+    def fade_in(self):
+        if self.shown and self.w.isVisible():
+            return
+        self.shown = True
+        if not self.w.isVisible():
+            self.effect.setOpacity(0.0)
+            self.w.show()
+            self.w.raise_()
+        self._animate(1.0, self.show_ms)
+
+    def fade_out(self):
+        if not self.shown:
+            return
+        self.shown = False
+        self._animate(0.0, self.hide_ms)
+
+    def hide_now(self):
+        self.shown = False
+        self.anim.stop()
+        self.effect.setOpacity(0.0)
+        self.w.hide()
+
+    def _animate(self, target, ms):
+        self.anim.stop()
+        start = self.effect.opacity()
+        self.anim.setDuration(max(1, int(ms * abs(start - target))))
+        self.anim.setStartValue(start)
+        self.anim.setEndValue(target)
+        self.anim.start()
+
+    def _finished(self):
+        if not self.shown:
+            self.w.hide()
 
 
 # ====================================================================== thanh tiêu đề tự ẩn
@@ -304,9 +356,9 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(video_box, 1)
-        lay.addWidget(self.controls)
         self.setCentralWidget(root)
         self.root = root
+        self.controls.setParent(root)  # thanh dưới nổi trên video, hiện / ẩn dần như thanh tiêu đề
 
         self.panel = PlaylistPanel(root)
         self.panel.hide()
@@ -317,6 +369,10 @@ class MainWindow(QMainWindow):
         self._panel_anim.finished.connect(lambda: self.panel.hide() if self._closing_panel else None)
         self.top = TopBar(self)
         self.top.setParent(root)
+        self.top_fader = Fader(self.top)
+        self.controls_fader = Fader(self.controls)
+        self._last_mouse = None
+        self._last_move = time.monotonic()
         self._build_playlist()
         self._build_menus()
         self._build_shortcuts()
@@ -326,7 +382,6 @@ class MainWindow(QMainWindow):
         self.timer.start()
         self.hover_timer = QTimer(self, interval=80, timeout=self._watch_mouse)
         self.hover_timer.start()
-        self._top_hide = QTimer(self, singleShot=True, interval=700, timeout=self._maybe_hide_top)
         self._hide_bar_timer = QTimer(self, singleShot=True, interval=2500, timeout=self._auto_hide_bar)
         QApplication.instance().installEventFilter(self)
 
@@ -516,55 +571,57 @@ class MainWindow(QMainWindow):
             self.top.set_maximized(self.isMaximized())
         super().changeEvent(event)
 
-    def _video_height(self):
-        return self.root.height() - (self.controls.sizeHint().height() if self.controls.isVisible() else 0)
-
     def _panel_height(self):
-        return self._video_height() - self.top.height()  # nằm dưới thanh tiêu đề để không bị che
+        # nằm giữa thanh tiêu đề và thanh điều khiển để không bị che
+        return self.root.height() - self.top.height() - self.controls.sizeHint().height()
 
     def _layout_overlays(self):
-        w = self.root.width()
+        w, h = self.root.width(), self.root.height()
         self.top.setGeometry(0, 0, w, self.top.height())
+        ch = self.controls.sizeHint().height()
+        self.controls.setGeometry(0, h - ch, w, ch)
         if self.panel.isVisible() and self._panel_anim.state() != QPropertyAnimation.Running:
             self.panel.setGeometry(w - PANEL_W, self.top.height(), PANEL_W, self._panel_height())
+        self.controls.raise_()
         self.top.raise_()
 
     # ================================================================== thanh tiêu đề tự ẩn, kéo mép
 
-    def _top_should_stay(self):
-        return (not self.current) or QApplication.activePopupWidget() is not None or self.top.menu.activeAction()
+    def _bars_must_stay(self):
+        """Luôn hiện 2 thanh: chưa mở file, đang mở menu, đang mở danh sách phát, đang kéo thanh tua."""
+        return ((not self.current) or QApplication.activePopupWidget() is not None
+                or bool(self.top.menu.activeAction()) or self.panel.isVisible() or self.seek._dragging)
 
     def _watch_mouse(self):
-        if self.isFullScreen() or self.mini:
-            if self.top.isVisible():
-                self.top.hide()
-            self._set_edge_cursor(Qt.Edges())
-            if self.mini:
-                self._set_edge_cursor(self._edges_at(QCursor.pos()))
+        gpos = QCursor.pos()
+        if self.isFullScreen() or self.mini:  # 2 chế độ này dùng thanh nổi riêng
+            if self.top.isVisible() or self.controls.isVisible():
+                self._hide_bars_now()
+            self._set_edge_cursor(self._edges_at(gpos) if self.mini else Qt.Edges())
             return
-        pos = self.mapFromGlobal(QCursor.pos())
+        if gpos != self._last_mouse:
+            self._last_mouse = gpos
+            self._last_move = time.monotonic()
+        pos = self.mapFromGlobal(gpos)
         inside = self.rect().contains(pos)
-        if self._top_should_stay():
-            self._show_top()
-        elif inside and (pos.y() < TOP_HOT or (self.top.isVisible() and pos.y() < self.top.height())):
-            self._show_top()
-        elif self.top.isVisible() and not self._top_hide.isActive():
-            self._top_hide.start()
-        self._set_edge_cursor(self._edges_at(QCursor.pos()))
+        over_bars = inside and (pos.y() < self.top.height() or pos.y() >= self.height() - self.controls.height())
+        playing = self.player.has_file() and not self.player.paused()
+        idle = time.monotonic() - self._last_move > IDLE_HIDE
+        show = self._bars_must_stay() or (inside and (over_bars or not playing or not idle))
+        if show:
+            self.top_fader.fade_in()
+            self.controls_fader.fade_in()
+            self.overlay.unsetCursor()
+        else:
+            self.top_fader.fade_out()
+            self.controls_fader.fade_out()
+            if inside and playing:
+                self.overlay.setCursor(Qt.BlankCursor)  # đang xem: ẩn luôn con trỏ chuột trên video
+        self._set_edge_cursor(self._edges_at(gpos))
 
-    def _show_top(self):
-        self._top_hide.stop()
-        if not self.top.isVisible():
-            self.top.show()
-            self.top.raise_()
-
-    def _maybe_hide_top(self):
-        if self._top_should_stay():
-            return
-        pos = self.mapFromGlobal(QCursor.pos())
-        if self.rect().contains(pos) and pos.y() < self.top.height():
-            return
-        self.top.hide()
+    def _hide_bars_now(self):
+        self.top_fader.hide_now()
+        self.controls_fader.hide_now()
 
     def _edges_at(self, global_pos):
         if self.isMaximized() or self.isFullScreen():
@@ -1073,14 +1130,12 @@ class MainWindow(QMainWindow):
         else:
             self._was_maximized = self.isMaximized()
             self.hide_playlist()
-            self.top.hide()
-            self.controls.hide()
+            self._hide_bars_now()
             self.showFullScreen()
             self._set_float_bar(True)
 
     def _leave_fullscreen(self):
         self._set_float_bar(False)
-        self.controls.show()
         if getattr(self, "_was_maximized", False):
             self.showMaximized()
         else:
@@ -1109,8 +1164,7 @@ class MainWindow(QMainWindow):
         self.mini = True
         self.panel.hide()
         self.list_btn.setChecked(False)
-        self.top.hide()
-        self.controls.hide()
+        self._hide_bars_now()
         self.setWindowFlags(self.BASE_FLAGS | Qt.WindowStaysOnTopHint | Qt.Tool)
         geo = self.settings["mini_geometry"]
         rect = QRect(*geo) if geo and len(geo) == 4 else None
@@ -1137,7 +1191,6 @@ class MainWindow(QMainWindow):
         self._set_float_bar(False)
         self.setWindowOpacity(1.0)
         self.setWindowFlags(self.BASE_FLAGS)
-        self.controls.show()
         self.setMinimumSize(560, 360)
         geometry, maximized = self._normal_state or (None, False)
         if geometry:

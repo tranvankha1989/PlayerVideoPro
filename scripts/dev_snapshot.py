@@ -46,7 +46,8 @@ def main():
 
     def show_top():
         w.hover_timer.stop()
-        w._show_top()
+        w.top_fader.fade_in()
+        w.controls_fader.fade_in()
 
     def open_editor():
         from playerzz.editor import EditorWindow
@@ -56,7 +57,12 @@ def main():
         e.show()
         QTimer.singleShot(400, lambda: e.timeline.set_selection(1.5, 5.0))
 
-    steps = [(2000, shot("1_hidden_top")), (100, show_top), (400, shot("2_top")),
+    def hide_bars():
+        w.hover_timer.stop()
+        w.top_fader.fade_out()
+        w.controls_fader.fade_out()
+
+    steps = [(1500, hide_bars), (800, shot("1_hidden_top")), (100, show_top), (400, shot("2_top")),
              (100, w.show_playlist), (600, shot("3_playlist")), (100, w.hide_playlist),
              (100, lambda: w.hover_timer.start()), (400, open_editor), (5000, shot("4_editor", lambda: holder["e"])),
              (100, lambda: holder["e"].timeline.set_zoom(4, 3.0)), (500, shot("5_editor_zoom", lambda: holder["e"])),
