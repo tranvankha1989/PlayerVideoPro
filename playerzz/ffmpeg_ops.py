@@ -161,6 +161,81 @@ def parse_info(text):
     return info
 
 
+# ------------------------------------------------------------------ màn hình nghe nhạc
+
+LOSSLESS_CODECS = {"flac", "alac", "ape", "wavpack", "tta", "tak", "mlp", "truehd"}
+CODEC_NAMES = {"mp3": "MP3", "aac": "AAC", "flac": "FLAC", "alac": "ALAC", "ape": "APE", "wavpack": "WavPack",
+               "tta": "TTA", "tak": "TAK", "vorbis": "OGG Vorbis", "opus": "Opus", "wmav2": "WMA", "wmav1": "WMA",
+               "wmapro": "WMA Pro", "wmalossless": "WMA Lossless", "ac3": "AC3", "eac3": "E-AC3", "amr_nb": "AMR",
+               "mlp": "MLP", "truehd": "TrueHD"}
+_TAG_RE = re.compile(r"^\s{4,6}(title|artist|album_artist|album)\s*:\s(.+)$", re.IGNORECASE)
+
+
+def _khz(rate):
+    return f"{rate / 1000:g} kHz"
+
+
+def music_details(text, path=""):
+    """Từ chữ `ffmpeg -i file` in ra: (tên bài, ca sĩ · album, dòng chất lượng). Thiếu thì chuỗi rỗng."""
+    text = (text or "").split("Output #", 1)[0]
+    tags = {}
+    for line in text.splitlines():
+        match = _TAG_RE.match(line)
+        if match:
+            tags.setdefault(match.group(1).lower(), match.group(2).strip())
+    artist = tags.get("artist") or tags.get("album_artist") or ""
+    subtitle = "  ·  ".join(x for x in (artist, tags.get("album", "")) if x)
+    quality = ""
+    line = next((x for x in text.splitlines() if "Stream #" in x and ": Audio:" in x), "")
+    codec = re.search(r": Audio: ([A-Za-z0-9_]+)", line)
+    if codec:
+        codec = codec.group(1).lower()
+        rate = re.search(r"(\d+) Hz", line)
+        rate = int(rate.group(1)) if rate else 0
+        ext = os.path.splitext(path)[1].lower()
+        parts = []
+        if codec.startswith("dsd"):
+            parts = ["DSD" + (str(round(rate * 8 / 44100)) if rate else ""), "Lossless"]
+        elif codec.startswith("pcm_") or codec in LOSSLESS_CODECS or codec == "wmalossless":
+            name = ("AIFF" if ext in (".aiff", ".aif") else "WAV") if codec.startswith("pcm_") else CODEC_NAMES[codec]
+            bits = re.search(r"\((\d+) bit\)", line) or re.match(r"pcm_[a-z]+?(\d+)", codec)
+            parts = [name] + ([f"{bits.group(1)}-bit"] if bits else []) + ([_khz(rate)] if rate else []) + ["Lossless"]
+        else:
+            kbps = re.search(r"(\d+) kb/s", line) or re.search(r"bitrate: (\d+) kb/s", text)
+            parts = [CODEC_NAMES.get(codec, codec.upper())] + ([f"{kbps.group(1)} kbps"] if kbps else []) + \
+                ([_khz(rate)] if rate else [])
+        quality = "  ·  ".join(parts)
+    title = tags.get("title") or os.path.splitext(os.path.basename(path))[0]
+    return title, subtitle, quality
+
+
+def cover_cmd(ffmpeg, path):
+    """Lấy ảnh bìa gắn trong file nhạc ra PNG (stdout). Không có ảnh bìa thì stdout rỗng; stderr có thông tin file."""
+    return [ffmpeg, "-hide_banner", "-nostdin", "-i", path, "-map", "0:v:0?", "-frames:v", "1", "-c:v", "png",
+            "-f", "image2pipe", "-"]
+
+
+SPECTRUM_FPS = 30
+SPECTRUM_BANDS = 48
+# Độ cao cột (thang log) của nhạc thật thường chỉ nằm trong khoảng này: kéo dãn ra 0..1 để cột nhảy rõ.
+SPECTRUM_LOW, SPECTRUM_HIGH = 0.12, 0.30
+
+
+def spectrum_level(byte):
+    return min(1.0, max(0.0, (byte / 255 - SPECTRUM_LOW) / (SPECTRUM_HIGH - SPECTRUM_LOW)))
+
+
+def spectrum_cmd(ffmpeg, path, start=0.0):
+    """Cột sóng nhạc: mỗi khung (1/30 giây) là SPECTRUM_BANDS byte, mỗi byte 0..255 là độ cao một cột
+    (trầm bên trái, cao bên phải). FFmpeg vẽ cột rồi thu mỗi cột về 1 điểm ảnh: độ sáng = độ cao."""
+    return [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}", "-i", path,
+            # 32 kHz: chỉ xét tới 16 kHz (trên nữa gần như không có tiếng, nhất là MP3 / file 96 kHz)
+            "-filter_complex", f"[0:a:0]aformat=channel_layouts=mono,aresample=32000,"
+            f"showfreqs=s={SPECTRUM_BANDS}x64:mode=bar:"
+            f"ascale=log:fscale=log:win_size=2048:rate={SPECTRUM_FPS},format=gray,"
+            f"scale={SPECTRUM_BANDS}:1:flags=area", "-f", "rawvideo", "-"]
+
+
 def probe(ffmpeg, path, timeout=30):
     proc = subprocess.run([ffmpeg, "-hide_banner", "-i", path], capture_output=True, timeout=timeout,
                           creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)

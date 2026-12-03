@@ -1,8 +1,6 @@
 ## Có gì mới
-- Sửa lỗi: đóng app khi đang ở cửa sổ nhỏ thì app không tắt hẳn mà chạy ngầm, khiến lần mở video sau không hiện gì. Giờ đóng là tắt hẳn; nếu còn bản cũ bị treo, lần mở mới vẫn tự mở cửa sổ.
-- Phát thêm nhạc lossless: APE, WavPack, AIFF, DSD (.dsf, .dff), TTA, TAK (FLAC, WAV, ALAC vẫn như cũ). Cắt / chỉnh âm lượng file APE, DSD, TAK ra file FLAC, vẫn lossless.
-- Cắt file FLAC giờ ghi đúng độ dài đoạn cắt.
-- Nhật ký hoạt động (log) để dò lỗi: menu Trợ giúp > Mở file nhật ký (log).
+- Màn hình nghe nhạc mới: ảnh bìa bài hát ở giữa, tên bài, ca sĩ, album và chất lượng âm thanh (ví dụ "FLAC · 24-bit · 96 kHz · Lossless"), cột sóng nhạc nhảy theo tiếng ở phía dưới. Màu nền tự theo màu ảnh bìa; bài không có ảnh bìa hiện đĩa nhạc.
+- Cửa sổ hẹp (dựng đứng): thanh trên không còn mất menu Công cụ / Trợ giúp, tên bài tự rút gọn; thanh dưới tự ẩn bớt nút ít dùng để các nút không đè lên nhau.
 
 ## Cài đặt
 Máy mới: tải PlayerzzVideo_Setup.exe ở mục "Bộ cài đặt" (kèm sẵn bộ phát video và FFmpeg).

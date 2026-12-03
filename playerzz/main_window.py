@@ -10,13 +10,14 @@ from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPropertyAnima
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel,
                                QListWidget,
-                               QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSlider,
-                               QStackedLayout, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSizePolicy,
+                               QSlider, QStackedLayout, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
 from . import components, ffmpeg_ops as ff, tools, winapi
 from .config import APP_NAME, APP_VERSION, should_remember
 from .ffmpeg_ops import fmt_time
 from .glyphs import glyph_icon
+from .music_view import MusicView
 from .widgets import SeekBar, Toast
 
 log = logging.getLogger(__name__)
@@ -115,6 +116,31 @@ class Fader(QObject):
 
 # ====================================================================== thanh tiêu đề tự ẩn
 
+class ElidedLabel(QLabel):
+    """Chữ dài tự rút gọn "..." khi thiếu chỗ, không chiếm chỗ của menu (cửa sổ hẹp / video dựng đứng)."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setAlignment(Qt.AlignCenter)
+        self.setText(text)
+
+    def setText(self, text):
+        self._full = text
+        self._elide()
+
+    def text(self):
+        return self._full
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width())))
+
+
 class TopBar(QWidget):
     """Thanh tiêu đề + menu tự vẽ (cửa sổ không viền). Kéo để di chuyển, bấm đúp để phóng to."""
 
@@ -130,7 +156,7 @@ class TopBar(QWidget):
         icon = QLabel()
         icon.setPixmap(window.windowIcon().pixmap(18, 18))
         self.menu = QMenuBar()
-        self.title = QLabel(APP_NAME)
+        self.title = ElidedLabel(APP_NAME)
         self.title.setStyleSheet("color: #c9d1d9;")
         self.title.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.update_btn = QPushButton()
@@ -146,9 +172,7 @@ class TopBar(QWidget):
         lay.setSpacing(6)
         lay.addWidget(icon)
         lay.addWidget(self.menu)
-        lay.addStretch(1)
-        lay.addWidget(self.title)
-        lay.addStretch(1)
+        lay.addWidget(self.title, 1)
         for w in (self.update_btn, self.min_btn, self.max_btn, self.close_btn):
             lay.addWidget(w)
 
@@ -258,6 +282,7 @@ class Overlay(QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.mini = False
+        self.music = MusicView(self)  # màn hình nghe nhạc, nằm dưới chữ thông báo và thanh nổi
         self.center_text = QLabel(self)
         self.center_text.setAlignment(Qt.AlignCenter)
         self.center_text.setStyleSheet("color: #c9d1d9; font-size: 18px;")
@@ -276,6 +301,7 @@ class Overlay(QWidget):
         self.clicked.emit()
 
     def resizeEvent(self, event):
+        self.music.setGeometry(self.rect())
         self.center_text.setGeometry(20, 0, self.width() - 40, self.height())
         self.place_bar()
 
@@ -354,6 +380,7 @@ class MainWindow(QMainWindow):
         video_box.setStyleSheet("#videobox { background: black; }")
         self.video_box = video_box
         self.player = player_factory(self.view)
+        self.overlay.music.position_fn = lambda: (self.player.position(), self.player.paused())
 
         self.controls = self._build_controls()
         root = QWidget()
@@ -408,6 +435,7 @@ class MainWindow(QMainWindow):
         self.seek.seek_requested.connect(self._seek_to)
         self.time_label = QLabel("00:00 / 00:00")
         self.time_label.setStyleSheet("color: #c9d1d9;")
+        self.time_label.setMinimumWidth(self.time_label.fontMetrics().horizontalAdvance("0:00:00 / 0:00:00") + 4)
         self.prev_btn = tool_button("prev", "Bài trước (P)", self.play_prev)
         self.play_btn = tool_button("play", "Phát / tạm dừng (phím cách)", self.toggle_pause, size=30)
         self.next_btn = tool_button("next", "Bài sau (N)", self.play_next)
@@ -456,7 +484,21 @@ class MainWindow(QMainWindow):
         lay.setSpacing(0)
         lay.addLayout(row1)
         lay.addLayout(row2)
+        self._row2 = row2
         return box
+
+    def _fit_controls(self):
+        """Cửa sổ hẹp: ẩn bớt nút ít dùng (vẫn còn phím tắt / menu) để các nút còn lại không đè lên nhau."""
+        optional = (self.speed, self.stop_btn, self.edit_btn, self.volume)  # ẩn theo thứ tự này
+        margins = self.controls.layout().contentsMargins()
+        room = self.controls.width() - margins.left() - margins.right()
+        for w in optional:
+            w.setVisible(True)
+        for w in optional:
+            self._row2.invalidate()
+            if self._row2.sizeHint().width() <= room:
+                break
+            w.setVisible(False)
 
     def _build_playlist(self):
         p = self.panel
@@ -586,6 +628,13 @@ class MainWindow(QMainWindow):
         self.top.setGeometry(0, 0, w, self.top.height())
         ch = self.controls.sizeHint().height()
         self.controls.setGeometry(0, h - ch, w, ch)
+        self._fit_controls()
+        if self.mini:
+            self.overlay.music.set_insets(0, 0)
+        elif self.isFullScreen():
+            self.overlay.music.set_insets(0, 80)
+        else:
+            self.overlay.music.set_insets(self.top.height(), ch)
         if self.panel.isVisible() and self._panel_anim.state() != QPropertyAnimation.Running:
             self.panel.setGeometry(w - PANEL_W, self.top.height(), PANEL_W, self._panel_height())
         self.controls.raise_()
@@ -1011,12 +1060,15 @@ class MainWindow(QMainWindow):
                 self.play_next(auto=True)
 
     def _update_audio_text(self):
+        self.overlay.center_text.setText("")
         if self.current and not self.player.has_video():
-            self.overlay.center_text.setText(f"Đang phát nhạc\n{os.path.basename(self.current)}")
+            self.overlay.music.show_track(self.current, components.ffmpeg_path(), self.player.position() or 0.0)
+            self._layout_overlays()
         else:
-            self.overlay.center_text.setText("")
+            self.overlay.music.clear()
 
     def _show_idle_text(self):
+        self.overlay.music.clear()
         self.overlay.center_text.setText("Kéo thả file video / nhạc vào đây\nhoặc bấm Ctrl+O để mở file")
         self.seek.set_duration(0)
         self.overlay.bar.seek.set_duration(0)
@@ -1410,6 +1462,7 @@ class MainWindow(QMainWindow):
         )
         self.settings.save()
         self.timer.stop()
+        self.overlay.music.clear()  # dừng ffmpeg tính cột sóng
         t0 = time.monotonic()
         self.player.shutdown()
         log.info("Đã tắt bộ phát (%.1f giây)", time.monotonic() - t0)

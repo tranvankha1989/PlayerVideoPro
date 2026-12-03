@@ -95,6 +95,28 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("copy", cmd)
         self.assertEqual(ff.concat_output_ext(["a.tak", "b.tak"], [audio, audio], True), ".flac")
 
+    def test_music_details(self):
+        text = ("Input #0, mp3, from 'a.mp3':\n  Metadata:\n    title           : Đêm Khuya\n"
+                "    artist          : Max Chill\n    album           : LoFi\n"
+                "  Duration: 00:03:00.00, start: 0.0, bitrate: 322 kb/s\n"
+                "  Stream #0:0: Audio: mp3 (mp3float), 44100 Hz, stereo, fltp, 320 kb/s\n"
+                "  Stream #0:1: Video: mjpeg (Baseline), yuvj420p, 600x600, 90k tbr (attached pic)\n")
+        self.assertEqual(ff.music_details(text, r"C:\x\bai.mp3"),
+                         ("Đêm Khuya", "Max Chill  ·  LoFi", "MP3  ·  320 kbps  ·  44.1 kHz"))
+        flac = "  Stream #0:0: Audio: flac, 96000 Hz, stereo, s32 (24 bit)\n"
+        self.assertEqual(ff.music_details(flac, "Bài hát.flac"),
+                         ("Bài hát", "", "FLAC  ·  24-bit  ·  96 kHz  ·  Lossless"))
+        dsd = "  Stream #0:0: Audio: dsd_lsbf_planar, 352800 Hz, stereo, fltp, 5644 kb/s\n"
+        self.assertEqual(ff.music_details(dsd, "x.dsf")[2], "DSD64  ·  Lossless")
+        wav = "  Stream #0:0: Audio: pcm_s24le ([1][0][0][0] / 0x0001), 48000 Hz, 2 channels, s32, 2304 kb/s\n"
+        self.assertEqual(ff.music_details(wav, "x.wav")[2], "WAV  ·  24-bit  ·  48 kHz  ·  Lossless")
+        self.assertEqual(ff.music_details("", "y.mp3"), ("y", "", ""))
+
+    def test_spectrum_level_stretches_range(self):
+        self.assertEqual(ff.spectrum_level(0), 0.0)
+        self.assertEqual(ff.spectrum_level(255), 1.0)
+        self.assertAlmostEqual(ff.spectrum_level(int(0.21 * 255)), 0.5, delta=0.05)
+
     def test_cut_rejects_reversed(self):
         with self.assertRaises(ff.FfmpegError):
             ff.cut_cmd("ffmpeg", "a.mp4", "b.mp4", 10, 5)
@@ -190,6 +212,16 @@ class RealFfmpegTests(unittest.TestCase):
             info = self._run(ff.cut_cmd(FFMPEG, src, ff.out_path(src, "cut"), 1, 3), 2)
             self.assertAlmostEqual(info.duration, 2, delta=0.15)
             self._run(ff.volume_cmd(FFMPEG, src, ff.out_path(src, "vol"), 3), 5)
+
+    def test_spectrum_and_cover(self):
+        data = subprocess.run(ff.spectrum_cmd(FFMPEG, self.mp3, 1.0), capture_output=True, check=True).stdout
+        frames = len(data) // ff.SPECTRUM_BANDS
+        self.assertEqual(len(data) % ff.SPECTRUM_BANDS, 0)
+        self.assertAlmostEqual(frames, 4 * ff.SPECTRUM_FPS, delta=ff.SPECTRUM_FPS // 3)  # 5 giây, bắt đầu từ giây 1
+        self.assertTrue(any(data))
+        proc = subprocess.run(ff.cover_cmd(FFMPEG, self.mp3), capture_output=True)
+        self.assertEqual(proc.stdout, b"")  # không có ảnh bìa
+        self.assertIn("MP3", ff.music_details(proc.stderr.decode("utf-8", "replace"), self.mp3)[2])
 
     def test_volume(self):
         dst = os.path.join(self.dir, "loud.mp4")
