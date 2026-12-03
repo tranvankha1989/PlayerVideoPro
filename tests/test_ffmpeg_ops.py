@@ -84,6 +84,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(ff.cut_output_ext("a.avi", True, info), ".mp4")
         self.assertEqual(ff.cut_output_ext("a.avi", False, info), ".avi")
 
+    def test_lossless_read_only_formats_write_flac(self):
+        audio = ff.MediaInfo(has_video=False, has_audio=True)
+        self.assertTrue(ff.is_audio_file("a.APE") and ff.is_audio_file("a.dsf") and ff.is_audio_file("a.wv"))
+        self.assertEqual(ff.cut_output_ext("a.ape", False, audio), ".flac")
+        self.assertEqual(ff.cut_output_ext("a.wv", False, audio), ".wv")
+        self.assertTrue(ff.out_path(r"C:\x\a.dsf", "cat").endswith("a_cat.flac"))
+        cmd = ff.cut_cmd("ffmpeg", "a.ape", "b.flac", 1, 2, False, audio)
+        self.assertIn("flac", cmd)
+        self.assertNotIn("copy", cmd)
+        self.assertEqual(ff.concat_output_ext(["a.tak", "b.tak"], [audio, audio], True), ".flac")
+
     def test_cut_rejects_reversed(self):
         with self.assertRaises(ff.FfmpegError):
             ff.cut_cmd("ffmpeg", "a.mp4", "b.mp4", 10, 5)
@@ -170,6 +181,15 @@ class RealFfmpegTests(unittest.TestCase):
         error = ff.run(ff.mp3_cmd(FFMPEG, self.silent, os.path.join(self.dir, "x.mp3")), 3)
         self.assertEqual(error, "File không có tiếng (âm thanh) để xử lý.")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "x.mp3")))
+
+    def test_lossless_cut_and_volume(self):
+        for ext in (".wv", ".aiff", ".tta", ".flac"):
+            src = os.path.join(self.dir, "lossless" + ext)
+            subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                            "-i", "sine=frequency=500:duration=5", src], check=True)
+            info = self._run(ff.cut_cmd(FFMPEG, src, ff.out_path(src, "cut"), 1, 3), 2)
+            self.assertAlmostEqual(info.duration, 2, delta=0.15)
+            self._run(ff.volume_cmd(FFMPEG, src, ff.out_path(src, "vol"), 3), 5)
 
     def test_volume(self):
         dst = os.path.join(self.dir, "loud.mp4")

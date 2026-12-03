@@ -94,6 +94,12 @@ class VideoView(QOpenGLWidget):
         self.render_ctx = None
 
 
+def _mpv_log(level, prefix, text):
+    text = text.strip()
+    if text:  # lỗi nặng của mpv ghi mức cảnh báo cho dễ tìm; cảnh báo thường ghi mức thông tin như cũ
+        log.log(logging.WARNING if level in ("fatal", "error") else logging.INFO, "mpv %s %s: %s", level, prefix, text)
+
+
 class Player(QObject):
     """Bọc mpv.MPV: các lệnh phát cơ bản, đọc trạng thái bằng hàm (gọi từ luồng giao diện)."""
 
@@ -109,7 +115,7 @@ class Player(QObject):
             input_default_bindings=False, input_vo_keyboard=False, ytdl=False,
             sub_auto="fuzzy", volume_max=150, audio_display="no",
             screenshot_directory="~~desktop/", loglevel="warn",
-            log_handler=lambda level, prefix, text: log.info("mpv %s %s: %s", level, prefix, text.strip()),
+            log_handler=_mpv_log,
         )
         view.attach(self.mpv)
 

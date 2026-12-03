@@ -2,13 +2,20 @@
 
 Các hàm *_cmd chỉ tạo dòng lệnh (kiểm thử được, không chạy gì). `run` chạy lệnh và báo tiến độ.
 """
+import logging
 import os
 import re
 import subprocess
 import threading
 from dataclasses import dataclass
 
-AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".ac3", ".amr"}
+log = logging.getLogger(__name__)
+AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma", ".ac3", ".amr",
+              ".ape", ".wv", ".aiff", ".aif", ".dsf", ".dff", ".tta", ".tak", ".mka"}
+# Loại lossless FFmpeg chỉ đọc được, không ghi được: cắt / chỉnh âm lượng / ghép xuất ra .flac (vẫn lossless).
+READ_ONLY_AUDIO_EXTS = {".ape", ".dsf", ".dff", ".tak"}
+# Lossless nén: cắt bằng cách mã hóa lại (không chép nguyên), xem cut_cmd.
+REENCODE_CUT_EXTS = {".flac", ".wv", ".tta"} | READ_ONLY_AUDIO_EXTS
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpg", ".mpeg",
               ".ts", ".m2ts", ".mts", ".3gp", ".vob", ".ogv"}
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
@@ -18,6 +25,11 @@ AUDIO_ENCODERS = {
     ".mp3": ["libmp3lame", "-q:a", "2"],
     ".wav": ["pcm_s16le"],
     ".flac": ["flac"],
+    ".aiff": ["pcm_s16be"],
+    ".aif": ["pcm_s16be"],
+    ".wv": ["wavpack"],
+    ".tta": ["tta"],
+    ".mka": ["flac"],
     ".ogg": ["libvorbis", "-q:a", "6"],
     ".opus": ["libopus", "-b:a", "160k"],
     ".webm": ["libopus", "-b:a", "160k"],
@@ -96,6 +108,8 @@ def unique_path(path):
 def out_path(src, suffix, ext=None, folder=None):
     base = os.path.splitext(os.path.basename(src))[0]
     ext = ext or os.path.splitext(src)[1]
+    if ext.lower() in READ_ONLY_AUDIO_EXTS:
+        ext = ".flac"
     return unique_path(os.path.join(folder or os.path.dirname(src), f"{base}_{suffix}{ext}"))
 
 
@@ -170,7 +184,7 @@ def cut_output_ext(src, exact, info):
     ext = os.path.splitext(src)[1].lower()
     if exact and info.has_video and ext not in EXACT_VIDEO_KEEP_EXT:
         return ".mp4"
-    return ext
+    return ".flac" if ext in READ_ONLY_AUDIO_EXTS else ext
 
 
 def cut_cmd(ffmpeg, src, dst, start, end, exact=False, info=None):
@@ -191,6 +205,10 @@ def cut_cmd(ffmpeg, src, dst, start, end, exact=False, info=None):
                 "-c:a", "aac", "-b:a", "192k"]
         if os.path.splitext(dst)[1].lower() in (".mp4", ".m4v", ".mov"):
             cmd += ["-movflags", "+faststart"]
+    elif not info.has_video and os.path.splitext(src)[1].lower() in REENCODE_CUT_EXTS:
+        # Chép nguyên thì file ghi sai độ dài (FLAC) hoặc cắt lệch cả giây (TTA), APE / DSD không ghi được:
+        # mã hóa lại bằng bộ mã lossless, vẫn giữ nguyên chất lượng.
+        cmd += ["-map", "0:a:0", "-c:a"] + _audio_encoder(dst)
     else:
         cmd += ["-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy", "-avoid_negative_ts", "make_zero"]
     cmd += ["-map_metadata", "0", dst]
@@ -288,6 +306,8 @@ def concat_output_ext(files, infos, exact):
         if all(i.has_video for i in infos):
             return ".mp4"
         first = os.path.splitext(files[0])[1].lower()
+        if first in READ_ONLY_AUDIO_EXTS:
+            return ".flac"
         return first if first in AUDIO_EXTS else ".mp3"
     return os.path.splitext(files[0])[1].lower()
 
@@ -311,6 +331,7 @@ def run(cmd, total=0.0, on_progress=None, cancel=None):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW)
     except OSError as e:
+        log.warning("Không chạy được FFmpeg: %r", e)
         return f"Không chạy được FFmpeg: {e}"
     errors = []
     reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
@@ -337,6 +358,7 @@ def run(cmd, total=0.0, on_progress=None, cancel=None):
     if proc.returncode != 0:
         _remove(dst)
         text = (errors[0] if errors else b"").decode("utf-8", "replace").strip()
+        log.warning("FFmpeg lỗi (mã %s): %s\n%s", proc.returncode, subprocess.list2cmdline(cmd[1:]), text[-1500:])
         return friendly_error(text) or f"FFmpeg báo lỗi (mã {proc.returncode})"
     if on_progress:
         on_progress(1.0)

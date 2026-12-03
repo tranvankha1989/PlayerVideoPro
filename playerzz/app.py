@@ -6,7 +6,6 @@ import os
 import shutil
 import sys
 import threading
-from logging.handlers import RotatingFileHandler
 
 from PySide6.QtCore import QTimer, Qt, Signal, QObject
 from PySide6.QtGui import QColor, QPalette
@@ -14,21 +13,16 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
-from . import components, installer, updater
-from .config import APP_ID, APP_NAME, APP_VERSION, Settings, config_dir
+from . import components, installer, logs, updater
+from .config import APP_ID, APP_NAME, APP_VERSION, Settings
 
 log = logging.getLogger("playerzz")
 SERVER_NAME = f"{APP_ID}-{os.environ.get('USERNAME', 'user')}"
 
 
-def setup_logging():
-    os.makedirs(config_dir(), exist_ok=True)
-    handler = RotatingFileHandler(os.path.join(config_dir(), "app.log"), maxBytes=1_000_000, backupCount=1,
-                                  encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
+def setup_logging(argv):
+    logs.setup()
+    logs.describe_start(argv)
 
 
 def positional_files(argv):
@@ -66,7 +60,7 @@ def apply_theme(app):
 
 # ------------------------------------------------------------------ chỉ chạy một cửa sổ
 
-def send_to_running(message):
+def send_to_running(message, wait_reply=True):
     """Gửi lệnh cho cửa sổ đang chạy. True nếu có cửa sổ đang chạy đã nhận."""
     socket = QLocalSocket()
     socket.connectToServer(SERVER_NAME)
@@ -79,8 +73,20 @@ def send_to_running(message):
     socket.write(json.dumps(message).encode("utf-8") + b"\n")
     socket.flush()
     socket.waitForBytesWritten(1000)
+    ok = True
+    if wait_reply:
+        # Tiến trình cũ bị treo / đang thoát vẫn giữ kênh nhưng không trả lời "ok": khi đó mở cửa sổ mới,
+        # không gửi file vào chỗ không hiện gì.
+        reply = b""
+        while b"\n" not in reply and socket.waitForReadyRead(3000):
+            reply += bytes(socket.readAll())
+        ok = reply.startswith(b"ok")
+        if ok:
+            log.info("Đã chuyển %d file sang cửa sổ đang chạy", len(message.get("files", [])))
+        else:
+            log.warning("Có tiến trình khác giữ kênh nhưng không trả lời (treo hoặc đang thoát): mở cửa sổ mới")
     socket.disconnectFromServer()
-    return True
+    return ok
 
 
 def start_server(window):
@@ -98,21 +104,29 @@ def start_server(window):
             except ValueError:
                 return
             if message.get("quit"):
+                log.info("Nhận lệnh thoát từ tiến trình khác")
                 window.close()
                 QApplication.instance().quit()
                 return
+            if not window.isVisible():  # cửa sổ đã đóng, app đang thoát: không nhận (không trả lời "ok")
+                log.warning("Nhận lệnh mở file lúc cửa sổ đã đóng: bỏ qua")
+                return
             files = [f for f in message.get("files", []) if os.path.exists(f)]
+            log.info("Lần mở mới gửi sang %d file", len(files))
             if files:
                 window.add_and_play(files)
             if window.isMinimized():
                 window.showNormal()
             window.raise_()
             window.activateWindow()
+            sock.write(b"ok\n")
+            sock.flush()
 
         sock.readyRead.connect(on_ready)
 
     server.newConnection.connect(on_connection)
-    server.listen(SERVER_NAME)
+    if not server.listen(SERVER_NAME):
+        log.warning("Không mở được kênh nhận file (%s): %s", SERVER_NAME, server.errorString())
     return server
 
 
@@ -222,7 +236,7 @@ def uninstall(quiet=False):
     folder = os.path.dirname(exe)
     if not quiet and QMessageBox.question(None, f"Gỡ {APP_NAME}", f"Gỡ {APP_NAME} khỏi máy?") != QMessageBox.Yes:
         return
-    send_to_running({"quit": True})
+    send_to_running({"quit": True}, wait_reply=False)
     installer.remove_shortcuts(exe)
     installer.unregister()
     base = os.environ.get("LOCALAPPDATA") or ""
@@ -319,7 +333,7 @@ def main():
     args = updater.parse_args(argv)
     if "copy-to" in args:  # tiến trình phụ có quyền quản trị: chỉ chép file exe rồi thoát
         sys.exit(0 if updater.copy_self_to(args["copy-to"]) else 1)
-    setup_logging()
+    setup_logging(argv)
     if "install-update" in args:
         try:
             if not updater.install_update(args["install-update"], args.get("wait-pid", [])):
@@ -332,6 +346,7 @@ def main():
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
+    logs.install_qt_handler()
     from .icons import app_icon
 
     app.setWindowIcon(app_icon())
@@ -369,13 +384,18 @@ def main():
         log.exception("Không khởi động được trình phát")
         QMessageBox.critical(None, APP_NAME, f"Không khởi động được trình phát video:\n{e}")
         return
-    window._server = start_server(window)  # giữ tham chiếu để máy chủ không bị thu hồi
+    window.closing.connect(logs.exit_watchdog)  # đóng bị treo thì buộc thoát, không để chạy ngầm
     window.show()
+    window._server = start_server(window)  # sau khi cửa sổ hiện; giữ tham chiếu để máy chủ không bị thu hồi
     if files:
         QTimer.singleShot(200, lambda: window.add_and_play(files))
     if args.get("updated"):
         QTimer.singleShot(800, lambda: window.overlay.toast.show_text(f"Đã cập nhật lên bản {args['updated']}", 4000))
     if updater.can_self_update():
         QTimer.singleShot(5000, window.check_updates)
-    log.info("%s %s khởi động", APP_NAME, APP_VERSION)
-    app.exec()
+    log.info("%s %s khởi động xong", APP_NAME, APP_VERSION)
+    code = app.exec()
+    log.info("Đã thoát app (mã %s)", code)
+    logging.shutdown()
+    # Thoát ngay, không chờ luồng nền / dọn dẹp của Python: lúc đóng cửa sổ đã lưu cài đặt và tắt mpv.
+    os._exit(code)

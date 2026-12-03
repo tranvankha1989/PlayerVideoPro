@@ -1,7 +1,9 @@
 """Hộp công cụ: cắt đoạn, chuyển sang MP3, ghép file, chỉnh âm lượng. Việc nặng chạy ở luồng nền."""
+import logging
 import os
 import subprocess
 import threading
+import time
 
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
@@ -11,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDia
 from . import ffmpeg_ops as ff
 from .ffmpeg_ops import FfmpegError, fmt_time
 
+log = logging.getLogger(__name__)
 MEDIA_FILTER = ("File video / nhạc (" + " ".join(f"*{e}" for e in sorted(ff.MEDIA_EXTS)) + ");;Tất cả (*.*)")
 
 
@@ -32,6 +35,7 @@ class Job(QThread):
         except FfmpegError as e:
             self.done.emit([], str(e))
         except Exception as e:  # không để luồng nền chết im lặng
+            log.exception("Việc nền lỗi")
             self.done.emit([], f"Lỗi không mong muốn: {e!r}")
 
 
@@ -64,6 +68,8 @@ class ProgressDialog(QDialog):
         self.stop_btn.clicked.connect(self._stop)
         self.close_btn.clicked.connect(self.accept)
         self.open_btn.clicked.connect(self._open_folder)
+        self._title, self._t0 = title, time.monotonic()
+        log.info("Bắt đầu: %s", title)
         self.job.start()
 
     def _on_progress(self, frac, text):
@@ -72,6 +78,11 @@ class ProgressDialog(QDialog):
             self.label.setText(text)
 
     def _on_done(self, outputs, error):
+        took = time.monotonic() - self._t0
+        if error:
+            log.warning("%s chưa xong sau %.1f giây: %s", self._title, took, error)
+        else:
+            log.info("%s xong sau %.1f giây: %s", self._title, took, outputs)
         self.outputs = outputs
         self.stop_btn.hide()
         self.close_btn.show()

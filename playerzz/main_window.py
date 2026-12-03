@@ -1,5 +1,6 @@
 """Cửa sổ chính: khung video, thanh điều khiển biểu tượng, thanh tiêu đề tự ẩn, danh sách phát trượt,
 ghim trên cùng, cửa sổ nhỏ, toàn màn hình."""
+import logging
 import os
 import random
 import re
@@ -17,6 +18,8 @@ from .config import APP_NAME, APP_VERSION, should_remember
 from .ffmpeg_ops import fmt_time
 from .glyphs import glyph_icon
 from .widgets import SeekBar, Toast
+
+log = logging.getLogger(__name__)
 
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 EDGE = 6  # px: mép cửa sổ dùng để kéo đổi kích thước (cửa sổ không viền)
@@ -314,6 +317,7 @@ class Overlay(QWidget):
 
 class MainWindow(QMainWindow):
     BASE_FLAGS = Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint | Qt.WindowSystemMenuHint
+    closing = Signal()  # bắt đầu đóng app
 
     def __init__(self, settings, player_factory):
         super().__init__()
@@ -518,6 +522,7 @@ class MainWindow(QMainWindow):
         m = bar.addMenu("Trợ giúp")
         self._act(m, "Phím tắt", self.show_shortcuts, "F1")
         self._act(m, "Kiểm tra cập nhật", lambda: self.check_updates(manual=True))
+        self._act(m, "Mở file nhật ký (log)", self.reveal_log)
         self._act(m, f"Giới thiệu {APP_NAME}", self.show_about)
         self.top.update_btn.clicked.connect(self.show_update_dialog)
 
@@ -756,12 +761,19 @@ class MainWindow(QMainWindow):
 
     def play_path(self, path):
         if not path or not os.path.isfile(path):
+            log.warning("Không tìm thấy file: %s", path)
             self.overlay.toast.show_text("Không tìm thấy file")
             return
         self._remember_position()
         self.current = path
         start = self.settings.resume_position(path)
-        self.player.load(path, start)
+        log.info("Mở file: %s%s", path, f" (xem tiếp từ {fmt_time(start)})" if start else "")
+        try:
+            self.player.load(path, start)
+        except Exception:
+            log.exception("Bộ phát không mở được file")
+            self.overlay.toast.show_text("Không mở được file này")
+            return
         self._handled_eof = False
         self._last_duration = 0.0
         self.settings.add_recent(path)
@@ -903,6 +915,11 @@ class MainWindow(QMainWindow):
         if self.current:
             self._reveal(self.current)
 
+    def reveal_log(self):
+        from .logs import log_path
+
+        self._reveal(log_path())
+
     def _reveal(self, path):
         import subprocess
 
@@ -981,6 +998,7 @@ class MainWindow(QMainWindow):
         self.setGeometry(rect)
 
     def _on_end_of_file(self):
+        log.info("Phát hết file (lặp: %s)", self.repeat.currentData())
         if self.current:
             self.settings.set_resume(self.current, None)  # đã xem hết: lần sau xem từ đầu
         mode = self.repeat.currentData()
@@ -1039,6 +1057,7 @@ class MainWindow(QMainWindow):
     # ================================================================== công cụ
 
     def _run_tool(self, dialog, title):
+        log.info("Mở công cụ: %s", title)
         if dialog.exec():
             tools.ProgressDialog(title, dialog.task(), self).exec()
 
@@ -1053,12 +1072,15 @@ class MainWindow(QMainWindow):
 
         start = self.player.position() if path == self.current else 0.0
         self.player.set_pause(True)
+        log.info("Mở cửa sổ Chỉnh sửa: %s", path)
         EditorWindow(self.settings, path, start, self.player_factory, self).exec()
+        log.info("Đóng cửa sổ Chỉnh sửa")
 
     def open_mp3(self, files=None):
         files = files if isinstance(files, list) else ([self.current] if self.current else [])
         dialog = tools.Mp3Dialog(components.ffmpeg_path(), files, self.settings["mp3_bitrate"], None,
                                  self.settings["last_folder"], self)
+        log.info("Mở công cụ: Chuyển sang MP3")
         if dialog.exec():
             self.settings.update(mp3_bitrate=dialog.chosen_bitrate())
             tools.ProgressDialog("Chuyển sang MP3", dialog.task(), self).exec()
@@ -1156,6 +1178,7 @@ class MainWindow(QMainWindow):
         if self.isFullScreen():
             self._leave_fullscreen()
         else:
+            log.info("Vào toàn màn hình")
             self._was_maximized = self.isMaximized()
             self.hide_playlist()
             self._hide_bars_now()
@@ -1163,6 +1186,7 @@ class MainWindow(QMainWindow):
             self._set_float_bar(True)
 
     def _leave_fullscreen(self):
+        log.info("Thoát toàn màn hình")
         self._set_float_bar(False)
         if getattr(self, "_was_maximized", False):
             self.showMaximized()
@@ -1188,6 +1212,7 @@ class MainWindow(QMainWindow):
             self._enter_mini()
 
     def _enter_mini(self):
+        log.info("Vào cửa sổ nhỏ")
         self._normal_state = (self.saveGeometry(), self.isMaximized())
         self.mini = True
         self.panel.hide()
@@ -1212,6 +1237,7 @@ class MainWindow(QMainWindow):
         self.overlay.toast.show_text("Kéo để di chuyển, kéo mép để đổi cỡ, bấm đúp để về cửa sổ thường", 3000)
 
     def _leave_mini(self):
+        log.info("Về cửa sổ thường")
         self.set_click_through(False)
         g = self.geometry()
         self.settings.update(mini_geometry=[g.x(), g.y(), g.width(), g.height()])
@@ -1363,6 +1389,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: self.set_pinned(True))
 
     def closeEvent(self, event):
+        log.info("Đóng cửa sổ (cửa sổ nhỏ: %s, toàn màn hình: %s)", self.mini, self.isFullScreen())
+        self.closing.emit()
+        server = getattr(self, "_server", None)
+        if server is not None:
+            server.close()  # thôi nhận file từ lần mở mới: lần mở sau tự tạo cửa sổ mới
         QApplication.instance().removeEventFilter(self)
         self.hover_timer.stop()
         self._set_edge_cursor(Qt.Edges())
@@ -1379,7 +1410,12 @@ class MainWindow(QMainWindow):
         )
         self.settings.save()
         self.timer.stop()
+        t0 = time.monotonic()
         self.player.shutdown()
+        log.info("Đã tắt bộ phát (%.1f giây)", time.monotonic() - t0)
         if self.tray:
             self.tray.hide()
         super().closeEvent(event)
+        # Đóng lúc đang ở cửa sổ nhỏ phải đổi lại kiểu cửa sổ, Qt không còn tự thoát khi cửa sổ cuối đóng:
+        # app ẩn mà vẫn chạy ngầm, lần mở file sau bị gửi vào đó nên không hiện gì. Luôn thoát rõ ràng.
+        QApplication.instance().quit()
