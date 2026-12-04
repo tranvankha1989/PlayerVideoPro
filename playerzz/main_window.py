@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGraphicsOp
                                QListWidgetItem, QMainWindow, QMenu, QMenuBar, QMessageBox, QPushButton, QSizePolicy,
                                QSlider, QStackedLayout, QSystemTrayIcon, QToolButton, QVBoxLayout, QWidget)
 
-from . import components, ffmpeg_ops as ff, tools, winapi
+from . import audio_fx, components, ffmpeg_ops as ff, tools, winapi
 from .config import APP_NAME, APP_VERSION, should_remember
 from .ffmpeg_ops import fmt_time
 from .glyphs import glyph_icon
@@ -435,6 +435,7 @@ class MainWindow(QMainWindow):
         self._hide_bar_timer = QTimer(self, singleShot=True, interval=2500, timeout=self._auto_hide_bar)
         QApplication.instance().installEventFilter(self)
 
+        self._apply_audio_fx()
         self.player.set_volume(settings["volume"])
         self.player.set_mute(settings["muted"])
         self.volume.setValue(settings["volume"])
@@ -472,6 +473,8 @@ class MainWindow(QMainWindow):
         self.volume.setFixedWidth(100)
         self.volume.setFocusPolicy(Qt.NoFocus)
         self.volume.valueChanged.connect(self._on_volume)
+        self.fx_btn = tool_button("equalizer", "Âm thanh: kiểu nghe (bass, rõ giọng...), cân bằng âm lượng",
+                                  self.show_audio_menu)
         self.pin_btn = tool_button("pin", "Ghim cửa sổ nằm trên các app khác (Ctrl+T)", self.toggle_pin,
                                    checkable=True)
         self.mini_btn = tool_button("mini", "Cửa sổ nhỏ nổi trên mọi app (Ctrl+N)", self.toggle_mini)
@@ -492,6 +495,7 @@ class MainWindow(QMainWindow):
         row2.addSpacing(6)
         row2.addWidget(self.speed)
         row2.addSpacing(6)
+        row2.addWidget(self.fx_btn)
         row2.addWidget(self.mute_btn)
         row2.addWidget(self.volume)
         row2.addSpacing(10)
@@ -507,7 +511,7 @@ class MainWindow(QMainWindow):
 
     def _fit_controls(self):
         """Cửa sổ hẹp: ẩn bớt nút ít dùng (vẫn còn phím tắt / menu) để các nút còn lại không đè lên nhau."""
-        optional = (self.speed, self.stop_btn, self.edit_btn, self.volume)  # ẩn theo thứ tự này
+        optional = (self.speed, self.stop_btn, self.edit_btn, self.fx_btn, self.volume)  # ẩn theo thứ tự này
         margins = self.controls.layout().contentsMargins()
         room = self.controls.width() - margins.left() - margins.right()
         for w in optional:
@@ -564,6 +568,8 @@ class MainWindow(QMainWindow):
         self.sub_menu = m.addMenu("Phụ đề")
         self.sub_menu.aboutToShow.connect(lambda: self._fill_tracks(self.sub_menu, "sub"))
         self._act(m, "Chụp ảnh màn hình video (lưu ra Desktop)", self.screenshot, "Ctrl+S")
+        m.addSeparator()
+        m.addMenu(self._build_audio_menu())
 
         m = bar.addMenu("Xem")
         self.pin_action = self._act(m, "Ghim trên cùng", self.toggle_pin)
@@ -1104,6 +1110,55 @@ class MainWindow(QMainWindow):
         self._apply_glass()
 
     # ================================================================== âm lượng, tốc độ
+
+    # ================================================================== kiểu âm thanh
+
+    def _build_audio_menu(self):
+        menu = QMenu("Âm thanh", self)
+        group = QActionGroup(self)
+        self.fx_actions = {}
+        for key, name, _ in audio_fx.PRESETS:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setData(key)
+            group.addAction(action)
+            action.triggered.connect(lambda _=False, k=key: self.set_audio_preset(k))
+            self.fx_actions[key] = action
+        menu.addSeparator()
+        self.normalize_action = menu.addAction("Cân bằng âm lượng (bài to bài nhỏ đều nhau)")
+        self.normalize_action.setCheckable(True)
+        self.normalize_action.triggered.connect(self.toggle_normalize)
+        self.audio_menu_fx = menu
+        return menu
+
+    def show_audio_menu(self):
+        btn = self.fx_btn
+        size = self.audio_menu_fx.sizeHint()
+        self.audio_menu_fx.exec(btn.mapToGlobal(QPoint(0, -size.height() - 4)))
+
+    def set_audio_preset(self, key):
+        self.settings.update(audio_preset=key)
+        self._apply_audio_fx(announce=True)
+
+    def toggle_normalize(self):
+        self.settings.update(audio_normalize=not self.settings["audio_normalize"])
+        self._apply_audio_fx(announce=True)
+
+    def _apply_audio_fx(self, announce=False):
+        preset = self.settings["audio_preset"]
+        if preset not in audio_fx.PRESET_KEYS:
+            preset = "default"
+        normalize = bool(self.settings["audio_normalize"])
+        ok = self.player.set_audio_filter(audio_fx.mpv_af(preset, normalize))
+        for key, action in self.fx_actions.items():
+            action.setChecked(key == preset)
+        self.normalize_action.setChecked(normalize)
+        self.fx_btn.setIcon(glyph_icon("equalizer_on" if preset != "default" or normalize else "equalizer"))
+        if announce:
+            name = dict((k, n) for k, n, _ in audio_fx.PRESETS)[preset]
+            log.info("Âm thanh: %s, cân bằng âm lượng: %s", name, "bật" if normalize else "tắt")
+            text = f"Âm thanh: {name}" + (", cân bằng âm lượng" if normalize else "")
+            self.overlay.toast.show_text(text if ok else "Không đổi được âm thanh (xem file nhật ký)")
 
     def _on_volume(self, value):
         self.player.set_volume(value)

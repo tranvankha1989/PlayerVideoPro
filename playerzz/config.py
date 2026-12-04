@@ -5,7 +5,7 @@ import threading
 
 APP_NAME = "PlayerVideo"  # tên hiển thị
 APP_ID = "PlayerzzVideo"  # tên nội bộ (exe, thư mục, registry): KHÔNG đổi, để máy đã cài vẫn tự cập nhật
-APP_VERSION = "1.0.7"  # tăng số này trước mỗi lần chạy scripts\release.bat
+APP_VERSION = "1.0.8"  # tăng số này trước mỗi lần chạy scripts\release.bat
 UPDATE_REPO = "tranvankha1989/PlayerzzVideo"  # repo GitHub chứa các bản phát hành
 
 DEFAULTS = {
@@ -26,6 +26,8 @@ DEFAULTS = {
     "run_without_install": False,
     "last_update_check": 0,
     "glass": True,  # giao diện kính mờ (máy có hỗ trợ)
+    "audio_preset": "default",  # kiểu âm thanh lúc phát (audio_fx.PRESETS)
+    "audio_normalize": False,  # cân bằng âm lượng
 }
 
 RECENT_MAX = 15

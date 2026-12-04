@@ -128,6 +128,17 @@ def _draw(p, kind, color):
         p.drawPolygon(_poly((5, 3), (5, 17), (8.5, 13.5), (11, 19), (13, 18), (10.5, 12.5), (15, 12.5)))
         p.setPen(QPen(c, 1.6, Qt.DashLine, Qt.RoundCap))
         p.drawLine(QPointF(14, 21), QPointF(21, 21))
+    elif kind in ("equalizer", "equalizer_on"):  # bộ chỉnh âm: 3 thanh trượt dọc; đang bật kiểu âm thanh: màu nhấn
+        if kind == "equalizer_on":
+            c = QColor(ACCENT)
+            line = QPen(c, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(line)
+        for x in (6, 12, 18):
+            p.drawLine(QPointF(x, 4), QPointF(x, 20))
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        for x, y in ((6, 14.5), (12, 8), (18, 12.5)):
+            p.drawRoundedRect(QRectF(x - 3, y - 2, 6, 4), 1.5, 1.5)
     elif kind == "opacity":
         p.setBrush(Qt.NoBrush)
         p.setPen(line)
@@ -206,4 +217,5 @@ def glyph_icon(kind, color=NORMAL):
 
 KINDS = ("play", "pause", "stop", "prev", "next", "volume", "mute", "pin", "pin_on", "mini", "playlist",
          "fullscreen", "exit_fullscreen", "edit", "mark_in", "mark_out", "loop", "play_range", "through", "opacity",
-         "open", "add", "remove", "trash", "close", "minimize", "maximize", "restore", "music")
+         "open", "add", "remove", "trash", "close", "minimize", "maximize", "restore", "music", "equalizer",
+         "equalizer_on")

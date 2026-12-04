@@ -177,6 +177,15 @@ class Player(QObject):
     def set_speed(self, value):
         self.mpv.speed = float(value)
 
+    def set_audio_filter(self, af):
+        """Bộ lọc âm thanh của mpv (audio_fx.mpv_af); "" = phát nguyên gốc. Trả về False nếu mpv không nhận."""
+        try:
+            self.mpv._set_property("af", af)
+            return True
+        except Exception:
+            log.exception("mpv không nhận bộ lọc âm thanh: %s", af)
+            return False
+
     def add_subtitle(self, path):
         self.mpv.command("sub-add", path, "select")
 
