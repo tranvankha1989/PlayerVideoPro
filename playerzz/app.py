@@ -179,10 +179,7 @@ class InstallDialog(QDialog):
 
 
 def own_pids():
-    pids = [os.getpid()]
-    if getattr(sys, "frozen", False):
-        pids.append(os.getppid())  # bản exe 1 file: tiến trình cha cũng giữ file exe
-    return ",".join(map(str, pids))
+    return ",".join(map(str, updater.own_pids()))
 
 
 def launch_installed(target, args, files):

@@ -10,7 +10,6 @@ import shutil
 import sys
 import zipfile
 
-import requests
 
 from .config import APP_ID, APP_VERSION, UPDATE_REPO
 
@@ -24,6 +23,12 @@ USER_AGENT = f"{APP_ID}/{APP_VERSION}"
 
 class ComponentsError(Exception):
     pass
+
+
+def _new_session():
+    import requests  # nạp lúc cần mạng (cập nhật, tải thành phần): nạp sẵn làm chậm lúc mở app ~0,5 giây
+
+    return requests.Session()
 
 
 def app_dir():
@@ -89,7 +94,7 @@ def _get(session, url, **kwargs):
 
 def download(on_progress=None, cancelled=lambda: False, session=None, base_url=BASE_URL, dest=None):
     """Tải components.zip, kiểm tra SHA-256, giải nén vào `dest`. Trả về thư mục đã giải nén."""
-    session = session or requests.Session()
+    session = session or _new_session()
     dest = dest or install_dir()
     expected = _get(session, f"{base_url}/{ZIP_NAME}.sha256", timeout=20).text.split()[0].strip().lower()
     if len(expected) != 64:

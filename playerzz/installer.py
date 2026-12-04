@@ -308,8 +308,11 @@ def install_to(folder, source=None, desktop=True, elevate=None):
                   and version_tuple(current) > version_tuple(APP_VERSION))
     if not keep_newer and not same_path(source, target):
         if updater.folder_writable(folder):
-            os.makedirs(folder, exist_ok=True)
-            updater.copy_with_retry(source, target, timeout=10)
+            if same_path(source, sys.executable):
+                updater.deploy_to(target, timeout=10)  # exe kiểu thư mục + _internal: mở app nhanh
+            else:
+                os.makedirs(folder, exist_ok=True)
+                updater.copy_with_retry(source, target, timeout=10)
         else:
             code = (elevate or updater.elevated_copy)(source, target)
             if code is None:
@@ -362,8 +365,10 @@ def remove_files_later(folder, delay_seconds=4):
     """
     files = " ".join(f'"{os.path.join(folder, name)}"' for name in OUR_FILES)
     updates = f'"{os.path.join(folder, "*.update.exe")}"'
-    # Thư mục "components" (libmpv + ffmpeg) do file cài đặt Setup đặt cạnh exe: chỉ của app, xóa luôn.
-    parts = f'"{os.path.join(folder, "components")}"'
+    # Thư mục "components" (libmpv + ffmpeg) do file cài đặt Setup đặt cạnh exe, thư mục thư viện "_internal"
+    # của bản kiểu thư mục (từ 1.0.7): chỉ của app, xóa luôn.
+    names = ("components", updater.RUNTIME_DIR, updater.RUNTIME_DIR + ".new", updater.RUNTIME_DIR + ".old")
+    parts = " ".join(f'"{os.path.join(folder, name)}"' for name in names)
     command = (f'ping 127.0.0.1 -n {delay_seconds + 1} >nul & del /f /q {files} {updates} >nul 2>&1 '
                f'& rmdir /s /q {parts} >nul 2>&1 & rmdir "{folder}" >nul 2>&1')
     verb = None if updater.folder_writable(folder) else "runas"

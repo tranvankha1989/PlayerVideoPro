@@ -187,5 +187,72 @@ class ArgsTests(unittest.TestCase):
         self.assertEqual(env["PYINSTALLER_RESET_ENVIRONMENT"], "1")
 
 
+class DeployTests(unittest.TestCase):
+    """Bày bản kiểu thư mục (exe + _internal) vào chỗ cài, giả lập bản 1 file đã giải nén."""
+
+    def setUp(self):
+        root = tempfile.mkdtemp()
+        self.mei = os.path.join(root, "_MEI123")  # chỗ bản 1 file giải nén
+        os.makedirs(os.path.join(self.mei, "runtime"))
+        os.makedirs(os.path.join(self.mei, "PySide6"))
+        self._write(os.path.join(self.mei, "python311.dll"), b"new dll")
+        self._write(os.path.join(self.mei, "PySide6", "Qt6Core.dll"), b"new qt")
+        self._write(os.path.join(self.mei, "runtime", "PlayerzzVideo.exe"), b"MZ launcher")
+        self.carrier = os.path.join(root, "dl", "PlayerzzVideo.update.exe")
+        self._write(self.carrier, b"MZ onefile")
+        self.target = os.path.join(root, "app", "PlayerzzVideo.exe")
+        self._write(self.target, b"MZ old onefile")
+        self.internal = os.path.join(root, "app", "_internal")
+
+    @staticmethod
+    def _write(path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+
+    @staticmethod
+    def _read(path):
+        with open(path, "rb") as f:
+            return f.read()
+
+    def _as_onefile(self):
+        return patch.multiple(updater.sys, frozen=True, _MEIPASS=self.mei, executable=self.carrier, create=True)
+
+    def test_onefile_detection(self):
+        with self._as_onefile():
+            self.assertTrue(updater.is_onefile())
+            self.assertEqual(updater.bundled_launcher(), os.path.join(self.mei, "runtime", "PlayerzzVideo.exe"))
+        installed = os.path.join(os.path.dirname(self.target), "_internal")
+        with patch.multiple(updater.sys, frozen=True, _MEIPASS=installed, executable=self.target, create=True):
+            self.assertFalse(updater.is_onefile())  # bản kiểu thư mục đã cài
+            self.assertEqual(updater.own_pids(), [os.getpid()])
+            self.assertIsNone(updater.bundled_launcher())
+
+    def test_deploy_replaces_exe_and_runtime(self):
+        self._write(os.path.join(self.internal, "stale.dll"), b"old")  # bản kiểu thư mục cũ hơn
+        with self._as_onefile():
+            updater.deploy_to(self.target, timeout=1)
+        self.assertEqual(self._read(self.target), b"MZ launcher")
+        self.assertEqual(self._read(os.path.join(self.internal, "PySide6", "Qt6Core.dll")), b"new qt")
+        self.assertFalse(os.path.exists(os.path.join(self.internal, "stale.dll")))
+        self.assertFalse(os.path.exists(os.path.join(self.internal, "runtime")))
+        self.assertFalse(os.path.exists(self.internal + ".old") or os.path.exists(self.internal + ".new"))
+
+    def test_failed_deploy_restores_previous_install(self):
+        self._write(os.path.join(self.internal, "stale.dll"), b"old")
+        with self._as_onefile(), patch.object(updater, "copy_with_retry", side_effect=OSError("khóa")):
+            with self.assertRaises(OSError):
+                updater.deploy_to(self.target, timeout=1)
+        self.assertEqual(self._read(self.target), b"MZ old onefile")
+        self.assertTrue(os.path.exists(os.path.join(self.internal, "stale.dll")))
+
+    def test_without_bundled_launcher_copies_exe(self):
+        with patch.multiple(updater.sys, frozen=True, _MEIPASS=self.mei, executable=self.carrier, create=True), \
+                patch.object(updater, "bundled_launcher", return_value=None):
+            updater.deploy_to(self.target, timeout=1)
+        self.assertEqual(self._read(self.target), b"MZ onefile")
+        self.assertFalse(os.path.exists(self.internal))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,8 @@ Quy trình (chỉ với bản exe):
 2. Tải PlayerzzVideo.exe của bản mới về cạnh exe đang chạy, tên *.update.exe,
    rồi kiểm tra kích thước, chữ ký "MZ" và mã SHA-256 (file .sha256 đi kèm bản phát hành).
 3. Chạy file vừa tải với --install-update; app cũ thoát.
-4. File mới chờ app cũ thoát hẳn, chép đè lên exe cũ, mở lại exe đó với --updated.
+4. File mới chờ app cũ thoát hẳn, đặt bản mới vào chỗ cài (từ 1.0.7: exe kiểu thư mục + thư mục _internal,
+   không phải giải nén mỗi lần mở app), mở lại exe đó với --updated.
 5. Exe đã cập nhật xóa file *.update.exe khi khởi động.
 """
 import ctypes
@@ -19,7 +20,6 @@ import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
-import requests
 
 from .config import APP_VERSION, UPDATE_REPO
 
@@ -56,6 +56,12 @@ class Release:
     digest: str | None  # "sha256:..." do GitHub tự tính, nếu API có trả về
 
 
+def _new_session():
+    import requests  # nạp lúc cần mạng (cập nhật, tải thành phần): nạp sẵn làm chậm lúc mở app ~0,5 giây
+
+    return requests.Session()
+
+
 def parse_version(text):
     """"v1.2.3" -> (1, 2, 3); None nếu không phải số phiên bản."""
     match = re.fullmatch(r"v?(\d+)(?:\.(\d+))?(?:\.(\d+))?", (text or "").strip(), re.I)
@@ -78,7 +84,7 @@ def api_url():
 
 def fetch_latest(session=None, timeout=10):
     """Bản phát hành mới nhất (không tính bản nháp / thử nghiệm), hoặc None nếu chưa có."""
-    session = session or requests.Session()
+    session = session or _new_session()
     r = session.get(api_url(), headers=HEADERS, timeout=timeout)
     if r.status_code == 404:
         return None
@@ -133,7 +139,7 @@ def parse_checksum(text):
 
 def expected_sha256(release, session=None):
     if release.checksum_url:
-        session = session or requests.Session()
+        session = session or _new_session()
         r = session.get(release.checksum_url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=15)
         if r.status_code == 200:
             value = parse_checksum(r.text)
@@ -205,11 +211,91 @@ def copy_with_retry(source, target, timeout=30.0):
         time.sleep(0.5)
 
 
-def copy_self_to(target):
-    """Chạy trong tiến trình có quyền quản trị (--copy-to): chỉ chép chính file exe này tới đích."""
+RUNTIME_DIR = "_internal"  # thư mục thư viện cạnh exe của bản kiểu thư mục (PyInstaller)
+BUNDLED_RUNTIME = "runtime"  # trong bản 1 file: thư mục chứa exe kiểu thư mục đi kèm
+
+
+def _same(a, b):
+    return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def is_onefile():
+    """Bản exe 1 file (mỗi lần chạy tự giải nén ra thư mục tạm), khác bản kiểu thư mục đã bày sẵn khi cài."""
+    base = getattr(sys, "_MEIPASS", None)
+    if not getattr(sys, "frozen", False) or not base:
+        return False
+    return not _same(base, os.path.join(os.path.dirname(sys.executable), RUNTIME_DIR))
+
+
+def own_pids():
+    """Các tiến trình đang giữ file exe này: bản 1 file có thêm tiến trình cha (bộ giải nén)."""
+    pids = [os.getpid()]
+    if is_onefile():
+        pids.append(os.getppid())
+    return pids
+
+
+def bundled_launcher():
+    """Exe kiểu thư mục đi kèm bản 1 file này; None nếu không có (chạy từ mã nguồn, bản cũ)."""
+    base = getattr(sys, "_MEIPASS", None)
+    if not base or not is_onefile():
+        return None
+    path = os.path.join(base, BUNDLED_RUNTIME, ASSET_NAME)  # exe đang chạy có thể tên *.update.exe
+    return path if os.path.isfile(path) else None
+
+
+def _retry(action, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return action()
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
+def deploy_to(target, timeout=30.0):
+    """Đặt app vào chỗ cài `target`: exe kiểu thư mục + thư mục _internal (chép từ chỗ bản 1 file này vừa
+    giải nén). Từ đó mỗi lần mở app không phải giải nén nữa. Không kèm exe kiểu thư mục: chép nguyên exe như cũ.
+
+    Hỏng giữa chừng thì trả lại như trước (bản cũ vẫn mở được) rồi ném OSError.
+    """
+    folder = os.path.dirname(target)
+    os.makedirs(folder, exist_ok=True)
+    launcher = bundled_launcher()
+    if not launcher:
+        copy_with_retry(sys.executable, target, timeout)
+        return
+    base = sys._MEIPASS
+    internal = os.path.join(folder, RUNTIME_DIR)
+    staging, old = internal + ".new", internal + ".old"
+    for path in (staging, old):
+        shutil.rmtree(path, ignore_errors=True)
+    shutil.copytree(base, staging, ignore=lambda d, names: [BUNDLED_RUNTIME] if _same(d, base) else [])
+    if os.path.isdir(internal):
+        _retry(lambda: os.replace(internal, old), timeout)  # app cũ vừa thoát, file có thể còn bị khóa vài giây
+    os.replace(staging, internal)
+    renamed = None
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        copy_with_retry(sys.executable, target)
+        if _same(target, sys.executable):  # đang chạy ngay tại chỗ cài: exe đang chạy đổi tên được, xóa sau
+            renamed = update_path(target)
+            os.replace(target, renamed)
+        copy_with_retry(launcher, target, timeout)
+    except OSError:
+        shutil.rmtree(internal, ignore_errors=True)
+        if os.path.isdir(old):
+            os.replace(old, internal)
+        if renamed and not os.path.exists(target):
+            os.replace(renamed, target)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def copy_self_to(target):
+    """Chạy trong tiến trình có quyền quản trị (--copy-to): chỉ đặt app này vào chỗ cài."""
+    try:
+        deploy_to(target)
         return True
     except OSError:
         return False
@@ -267,7 +353,7 @@ def elevated_copy(source_exe, target):
 
 def download(release, dest, on_progress=None, session=None):
     """Tải và kiểm tra file exe mới. Lỗi ở bất kỳ bước nào thì xóa file dở dang."""
-    session = session or requests.Session()
+    session = session or _new_session()
     expected = expected_sha256(release, session)
     digest = hashlib.sha256()
     received = 0
@@ -317,10 +403,7 @@ def launch(args):
 
 def start_install(new_exe, exe_path):
     """Chạy file mới ở chế độ cài đặt; app hiện tại phải thoát ngay sau đó."""
-    pids = [os.getpid()]
-    if getattr(sys, "frozen", False):
-        pids.append(os.getppid())  # bản exe 1 file: tiến trình cha cũng giữ file exe
-    launch([new_exe, "--install-update", exe_path, "--wait-pid", ",".join(map(str, pids))])
+    launch([new_exe, "--install-update", exe_path, "--wait-pid", ",".join(map(str, own_pids()))])
 
 
 def wait_for_pids(pids, timeout=30.0):
@@ -337,7 +420,7 @@ def wait_for_pids(pids, timeout=30.0):
 
 
 def install_update(target, wait_pids, version=APP_VERSION, timeout=30.0):
-    """Chạy trong file *.update.exe: chép chính nó đè lên exe cũ rồi mở lại exe đó.
+    """Chạy trong file *.update.exe: đặt bản mới vào chỗ cài (deploy_to) rồi mở lại exe ở đó.
 
     Thư mục cài đặt cần quyền quản trị (Program Files) thì chỉ bước chép chạy với quyền đó.
     Nếu chép không được (bị từ chối quyền...) thì mở lại bản cũ để người dùng không mất app.
@@ -347,7 +430,7 @@ def install_update(target, wait_pids, version=APP_VERSION, timeout=30.0):
     source = sys.executable
     try:
         if folder_writable(os.path.dirname(target)):
-            copy_with_retry(source, target, timeout)
+            deploy_to(target, timeout)
             ok = True
         else:
             ok = elevated_copy(source, target) == 0

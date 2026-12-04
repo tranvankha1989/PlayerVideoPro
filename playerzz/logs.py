@@ -66,8 +66,11 @@ def setup():
 
 def describe_start(argv):
     frozen = getattr(sys, "frozen", False)
-    log.info("===== %s %s bắt đầu: pid %d, %s, Python %s, Windows %s", APP_ID, APP_VERSION, os.getpid(),
-             sys.executable if frozen else "chạy từ mã nguồn", platform.python_version(), platform.version())
+    from .updater import is_onefile
+
+    kind = ("bản 1 file" if is_onefile() else "bản thư mục") if frozen else "chạy từ mã nguồn"
+    log.info("===== %s %s bắt đầu: pid %d, %s (%s), Python %s, Windows %s", APP_ID, APP_VERSION, os.getpid(),
+             sys.executable, kind, platform.python_version(), platform.version())
     if argv:
         log.info("Tham số: %s", argv)
 
