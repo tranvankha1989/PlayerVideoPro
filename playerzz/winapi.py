@@ -93,3 +93,44 @@ def is_hotkey_message(message):
     except (TypeError, ValueError):
         return False
     return msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID
+
+
+# ------------------------------------------------------------------ kính mờ (acrylic)
+# Dùng SetWindowCompositionAttribute (có từ Windows 10 1803) chứ không dùng nền hệ thống của Windows 11
+# (DWMWA_SYSTEMBACKDROP_TYPE): cách đó không chạy với cửa sổ không viền của app (chỉ ra nền xám phẳng)
+# và mất nhòe khi cửa sổ không được chọn; xem video thường là đang làm việc ở app khác.
+
+class _AccentPolicy(ctypes.Structure):
+    _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int), ("color", ctypes.c_uint), ("animation", ctypes.c_int)]
+
+
+class _CompositionData(ctypes.Structure):
+    _fields_ = [("attribute", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+
+
+ACCENT_DISABLED, ACCENT_ACRYLIC = 0, 4
+WCA_ACCENT_POLICY = 19
+GLASS_TINT = (18, 20, 25, 150)  # màu phủ lên kính (đỏ, lục, lam, độ đậm 0-255): tối để chữ trắng dễ đọc
+
+
+def glass_supported():
+    try:
+        import sys
+
+        version = sys.getwindowsversion()
+        return (version.major, version.build) >= (10, 17134) and hasattr(user32, "SetWindowCompositionAttribute")
+    except Exception:
+        return False
+
+
+def set_glass(hwnd, on, tint=GLASS_TINT):
+    """Bật / tắt nền kính mờ (thấy nhòe các app phía sau) cho cửa sổ. Cửa sổ Qt phải có WA_TranslucentBackground
+    và các phần muốn thấy kính phải vẽ trong suốt. Trả về True nếu Windows nhận lệnh."""
+    r, g, b, a = tint
+    policy = _AccentPolicy(ACCENT_ACRYLIC if on else ACCENT_DISABLED, 2, (a << 24) | (b << 16) | (g << 8) | r, 0)
+    data = _CompositionData(WCA_ACCENT_POLICY, ctypes.cast(ctypes.pointer(policy), ctypes.c_void_p),
+                            ctypes.sizeof(policy))
+    try:
+        return bool(user32.SetWindowCompositionAttribute(wintypes.HWND(int(hwnd)), ctypes.byref(data)))
+    except Exception:
+        return False

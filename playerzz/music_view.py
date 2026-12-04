@@ -18,6 +18,7 @@ from . import ffmpeg_ops as ff
 log = logging.getLogger(__name__)
 NO_COVER_BG, NO_COVER_ACCENT = "#1d2026", "#e0703a"
 COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
+GLASS_BG_ALPHA = 120  # độ đậm màu nền trên kính mờ (0-255)
 BAR_GAP = 3
 FALL = 0.05  # cột hạ xuống từ từ (mỗi khung), lên thì lên ngay
 
@@ -145,6 +146,7 @@ class MusicView(QWidget):
         self.cover = None
         self.bg, self.accent = QColor(NO_COVER_BG), QColor(NO_COVER_ACCENT)
         self.insets = (0, 0)
+        self.glass = False  # giao diện kính mờ: nền chỉ phủ màu ảnh bìa một phần, thấy kính phía sau
         self.spectrum = None
         self.levels = [0.0] * ff.SPECTRUM_BANDS
         self._static = None
@@ -188,6 +190,13 @@ class MusicView(QWidget):
         """Chừa chỗ cho thanh tiêu đề / thanh điều khiển để chữ, cột sóng không nằm dưới chúng."""
         if (top, bottom) != self.insets:
             self.insets = (top, bottom)
+            self._static = None
+            self.update()
+
+    def set_glass(self, on):
+        if on != self.glass:
+            self.glass = on
+            self.setAttribute(Qt.WA_OpaquePaintEvent, not on)  # nền trong suốt: Qt phải vẽ lại phần phía dưới
             self._static = None
             self.update()
 
@@ -291,7 +300,10 @@ class MusicView(QWidget):
         ratio = self.devicePixelRatioF()
         pm = QPixmap(int(self.width() * ratio), int(self.height() * ratio))
         pm.setDevicePixelRatio(ratio)
-        pm.fill(self.bg)
+        if self.glass:
+            pm.fill(QColor(self.bg.red(), self.bg.green(), self.bg.blue(), GLASS_BG_ALPHA))
+        else:
+            pm.fill(self.bg)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)

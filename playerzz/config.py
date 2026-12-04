@@ -25,6 +25,7 @@ DEFAULTS = {
     "cut_mode": "fast",  # fast = cắt nhanh giữ chất lượng, exact = cắt chính xác (mã hóa lại)
     "run_without_install": False,
     "last_update_check": 0,
+    "glass": True,  # giao diện kính mờ (máy có hỗ trợ)
 }
 
 RECENT_MAX = 15

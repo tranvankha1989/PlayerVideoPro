@@ -7,7 +7,7 @@ import ctypes
 import logging
 from ctypes import wintypes
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 log = logging.getLogger(__name__)
@@ -37,6 +37,7 @@ class VideoView(QOpenGLWidget):
         self.player = None
         self.render_ctx = None
         self._proc_fn = None
+        self.see_through = False  # kính mờ: không có hình (nghe nhạc, chưa mở file) thì ẩn đi
         self.setMinimumSize(160, 90)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self.frame_ready.connect(self.update, Qt.QueuedConnection)
@@ -70,6 +71,8 @@ class VideoView(QOpenGLWidget):
             self._create_context()
         except Exception:
             log.exception("Không tạo được khung vẽ OpenGL cho mpv")
+        if self.see_through:
+            QTimer.singleShot(0, self._apply_see_through)
 
     def paintGL(self):
         if self.render_ctx is None:
@@ -80,6 +83,18 @@ class VideoView(QOpenGLWidget):
             self.render_ctx.render(flip_y=True, opengl_fbo={"w": w, "h": h, "fbo": self.defaultFramebufferObject()})
         except Exception:
             log.exception("Lỗi vẽ khung hình")
+
+    def set_see_through(self, on):
+        """Kính mờ: lúc không có hình thì ẩn khung video cho thấy kính phía sau. Qt luôn vẽ khung OpenGL đặc
+        (bỏ qua độ trong suốt) nên không thể chỉ vẽ trong suốt. Ẩn không làm mất khung vẽ của mpv."""
+        if on != self.see_through:
+            self.see_through = on
+            self._apply_see_through()
+
+    def _apply_see_through(self):
+        # Chỉ ẩn khi mpv đã có khung vẽ: khung chưa tạo (mới mở app, vừa tạo lại cửa sổ) thì để hiện cho Qt tạo,
+        # nếu không thì lúc mở video mpv không có chỗ vẽ và tắt luồng hình.
+        self.setVisible(not (self.see_through and self.render_ctx is not None))
 
     def release(self):
         """Phải gọi trước khi hủy mpv: giải phóng render context trong lúc OpenGL còn hiệu lực."""
@@ -92,6 +107,8 @@ class VideoView(QOpenGLWidget):
         except Exception:
             pass
         self.render_ctx = None
+        if self.see_through and self.player is not None:  # cửa sổ được tạo lại: hiện để Qt tạo khung vẽ mới
+            QTimer.singleShot(0, self._apply_see_through)
 
 
 def _mpv_log(level, prefix, text):
@@ -215,6 +232,7 @@ class Player(QObject):
         return self._get("media-title", "")
 
     def shutdown(self):
+        self.view.player = None  # đang tắt: không tạo lại khung vẽ
         self.view.release()
         try:
             self.mpv.terminate()

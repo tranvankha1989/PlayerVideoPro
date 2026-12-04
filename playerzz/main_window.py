@@ -27,6 +27,12 @@ EDGE = 6  # px: mép cửa sổ dùng để kéo đổi kích thước (cửa s�
 IDLE_HIDE = 3.0  # giây: đang phát mà để chuột yên trên video thì ẩn 2 thanh (như YouTube)
 PANEL_W = 300
 BAR_BG = "#181a1f"
+GLASS_BAR_BG = "rgba(20,22,27,165)"  # nền các thanh khi bật kính mờ: thấy mờ phía sau
+GLASS_PANEL_BG = "rgba(20,22,27,215)"  # danh sách phát hay nằm đè lên video: đậm hơn cho dễ đọc chữ
+CONTROLS_BG = "#1b1e23"
+# nền khung video khi bật kính (lúc chưa có hình): phủ nhẹ cho chữ dễ đọc; không để trong suốt hẳn
+# vì chỗ trong suốt hẳn có thể bị Windows cho chuột bấm xuyên qua
+GLASS_VIDEO_BG = "rgba(10,12,16,70)"
 
 
 def natural_key(text):
@@ -149,9 +155,7 @@ class TopBar(QWidget):
         self.win = window
         self.setAttribute(Qt.WA_StyledBackground)
         self.setObjectName("topbar")
-        self.setStyleSheet(f"#topbar {{ background: {BAR_BG}; }}" + BUTTON_STYLE +
-                           "QMenuBar { background: transparent; } QMenuBar::item { padding: 6px 10px; }"
-                           "QMenuBar::item:selected { background: rgba(255,255,255,30); border-radius: 4px; }")
+        self.set_glass(False)
         self.setFixedHeight(34)
         icon = QLabel()
         icon.setPixmap(window.windowIcon().pixmap(18, 18))
@@ -176,6 +180,11 @@ class TopBar(QWidget):
         for w in (self.update_btn, self.min_btn, self.max_btn, self.close_btn):
             lay.addWidget(w)
 
+    def set_glass(self, on):
+        self.setStyleSheet(f"#topbar {{ background: {GLASS_BAR_BG if on else BAR_BG}; }}" + BUTTON_STYLE +
+                           "QMenuBar { background: transparent; } QMenuBar::item { padding: 6px 10px; }"
+                           "QMenuBar::item:selected { background: rgba(255,255,255,30); border-radius: 4px; }")
+
     def set_maximized(self, on):
         self.max_btn.setIcon(glyph_icon("restore" if on else "maximize"))
         self.max_btn.setToolTip("Thu về" if on else "Phóng to")
@@ -196,10 +205,7 @@ class PlaylistPanel(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WA_StyledBackground)
         self.setObjectName("panel")
-        self.setStyleSheet(f"#panel {{ background: {BAR_BG}; border-left: 1px solid #333842; }}" + BUTTON_STYLE +
-                           "QListWidget { background: transparent; border: none; }"
-                           "QListWidget::item { padding: 5px 4px; border-radius: 4px; }"
-                           "QListWidget::item:selected { background: rgba(61,139,253,90); }")
+        self.set_glass(False)
         title = QLabel("Danh sách phát")
         title.setStyleSheet("font-weight: bold; padding: 4px 2px;")
         self.list = QListWidget()
@@ -222,6 +228,14 @@ class PlaylistPanel(QWidget):
         lay.addLayout(head)
         lay.addWidget(self.list, 1)
         lay.addWidget(self.repeat)
+
+    def set_glass(self, on):
+        border = "rgba(255,255,255,28)" if on else "#333842"
+        self.setStyleSheet(f"#panel {{ background: {GLASS_PANEL_BG if on else BAR_BG}; border-left: 1px solid {border}; }}"
+                           + BUTTON_STYLE +
+                           "QListWidget { background: transparent; border: none; }"
+                           "QListWidget::item { padding: 5px 4px; border-radius: 4px; }"
+                           "QListWidget::item:selected { background: rgba(61,139,253,90); }")
 
 
 # ====================================================================== thanh nổi (toàn màn hình, cửa sổ nhỏ)
@@ -350,6 +364,11 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.player_factory = player_factory
         self.setWindowFlags(self.BASE_FLAGS)
+        # Kính mờ: cửa sổ phải trong suốt từ lúc tạo (bật / tắt kính sau đó không cần tạo lại cửa sổ).
+        # Kính tắt thì nền video đen phủ kín nên trông như cũ.
+        self.glass_supported = winapi.glass_supported()
+        if self.glass_supported:
+            self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.resize(1100, 660)
@@ -377,7 +396,6 @@ class MainWindow(QMainWindow):
         stack.setCurrentWidget(self.overlay)  # lớp phủ nằm trên video
         video_box.setObjectName("videobox")
         video_box.setAttribute(Qt.WA_StyledBackground)
-        video_box.setStyleSheet("#videobox { background: black; }")
         self.video_box = video_box
         self.player = player_factory(self.view)
         self.overlay.music.position_fn = lambda: (self.player.position(), self.player.paused())
@@ -422,6 +440,7 @@ class MainWindow(QMainWindow):
         self.volume.setValue(settings["volume"])
         self._update_mute_icon()
         self._restore_geometry()
+        self._apply_glass()
         self._show_idle_text()
 
     # ================================================================== dựng giao diện
@@ -430,7 +449,6 @@ class MainWindow(QMainWindow):
         box = QWidget()
         box.setObjectName("controls")
         box.setAttribute(Qt.WA_StyledBackground)
-        box.setStyleSheet("#controls { background: #1b1e23; }" + BUTTON_STYLE)
         self.seek = SeekBar()
         self.seek.seek_requested.connect(self._seek_to)
         self.time_label = QLabel("00:00 / 00:00")
@@ -553,6 +571,12 @@ class MainWindow(QMainWindow):
         self._act(m, "Cửa sổ nhỏ nổi trên mọi app", self.toggle_mini)
         self._act(m, "Toàn màn hình", self.toggle_fullscreen)
         self._act(m, "Danh sách phát", self.toggle_playlist)
+        self.glass_action = None
+        if self.glass_supported:
+            m.addSeparator()
+            self.glass_action = self._act(m, "Giao diện kính mờ", self.toggle_glass)
+            self.glass_action.setCheckable(True)
+            self.glass_action.setChecked(self.glass_on())
 
         m = bar.addMenu("Công cụ")
         self._act(m, "Chỉnh sửa video / MP3 (cắt, xuất MP3)...", self.open_editor, "Ctrl+E")
@@ -815,6 +839,9 @@ class MainWindow(QMainWindow):
             return
         self._remember_position()
         self.current = path
+        # Kính mờ: file nhạc thì giữ khung video ẩn (không chớp nền đen giữa 2 bài), file khác thì hiện khung
+        # video trước khi mở để mpv có chỗ vẽ ngay; mở xong biết chắc có hình hay không thì chỉnh lại.
+        self.view.set_see_through(self.glass_on() and os.path.splitext(path)[1].lower() in ff.AUDIO_EXTS)
         start = self.settings.resume_position(path)
         log.info("Mở file: %s%s", path, f" (xem tiếp từ {fmt_time(start)})" if start else "")
         try:
@@ -1066,6 +1093,7 @@ class MainWindow(QMainWindow):
             self._layout_overlays()
         else:
             self.overlay.music.clear()
+        self._update_see_through()
 
     def _show_idle_text(self):
         self.overlay.music.clear()
@@ -1073,6 +1101,7 @@ class MainWindow(QMainWindow):
         self.seek.set_duration(0)
         self.overlay.bar.seek.set_duration(0)
         self._last_duration = 0.0
+        self._update_see_through()
 
     # ================================================================== âm lượng, tốc độ
 
@@ -1211,6 +1240,40 @@ class MainWindow(QMainWindow):
 
     def _hwnd(self):
         return int(self.winId())
+
+    # ================================================================== kính mờ
+
+    def glass_on(self):
+        return self.glass_supported and bool(self.settings["glass"])
+
+    def toggle_glass(self):
+        self.settings.update(glass=not self.settings["glass"])
+        self._apply_glass()
+        log.info("Giao diện kính mờ: %s", "bật" if self.glass_on() else "tắt")
+        self.overlay.toast.show_text("Đã bật giao diện kính mờ" if self.glass_on() else "Đã tắt giao diện kính mờ")
+
+    def _apply_glass(self):
+        on = self.glass_on()
+        self.video_box.setStyleSheet(f"#videobox {{ background: {GLASS_VIDEO_BG if on else 'black'}; }}")
+        self.controls.setStyleSheet(f"#controls {{ background: {GLASS_BAR_BG if on else CONTROLS_BG}; }}"
+                                    + BUTTON_STYLE)
+        self.top.set_glass(on)
+        self.panel.set_glass(on)
+        self.overlay.music.set_glass(on)
+        if self.glass_action:
+            self.glass_action.setChecked(on)
+        self._update_see_through()
+        if self.glass_supported and self.windowHandle():
+            winapi.set_glass(self._hwnd(), on)
+
+    def _update_see_through(self):
+        """Khung video trong suốt (thấy kính) khi bật kính mà không có hình: nghe nhạc, chưa mở file."""
+        self.view.set_see_through(self.glass_on() and not (self.current and self.player.has_video()))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.glass_supported:  # cửa sổ có thể vừa được tạo lại (cửa sổ nhỏ): đặt lại kính cho cửa sổ mới
+            winapi.set_glass(self._hwnd(), self.glass_on())
 
     def toggle_pin(self):
         self.set_pinned(not self.settings["always_on_top"])
