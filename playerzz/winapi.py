@@ -110,7 +110,7 @@ class _CompositionData(ctypes.Structure):
 
 ACCENT_DISABLED, ACCENT_ACRYLIC = 0, 4
 WCA_ACCENT_POLICY = 19
-GLASS_TINT = (18, 20, 25, 150)  # màu phủ lên kính (đỏ, lục, lam, độ đậm 0-255): tối để chữ trắng dễ đọc
+GLASS_TINT = (18, 20, 25, 105)  # màu phủ lên kính (đỏ, lục, lam, độ đậm 0-255): tối để chữ trắng dễ đọc
 
 
 def glass_supported():

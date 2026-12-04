@@ -27,12 +27,12 @@ EDGE = 6  # px: mép cửa sổ dùng để kéo đổi kích thước (cửa s�
 IDLE_HIDE = 3.0  # giây: đang phát mà để chuột yên trên video thì ẩn 2 thanh (như YouTube)
 PANEL_W = 300
 BAR_BG = "#181a1f"
-GLASS_BAR_BG = "rgba(20,22,27,165)"  # nền các thanh khi bật kính mờ: thấy mờ phía sau
-GLASS_PANEL_BG = "rgba(20,22,27,215)"  # danh sách phát hay nằm đè lên video: đậm hơn cho dễ đọc chữ
+GLASS_BAR_BG = "rgba(20,22,27,120)"  # nền các thanh khi bật kính mờ: thấy mờ phía sau
+GLASS_PANEL_BG = "rgba(20,22,27,200)"  # danh sách phát hay nằm đè lên video: đậm hơn cho dễ đọc chữ
 CONTROLS_BG = "#1b1e23"
 # nền khung video khi bật kính (lúc chưa có hình): phủ nhẹ cho chữ dễ đọc; không để trong suốt hẳn
 # vì chỗ trong suốt hẳn có thể bị Windows cho chuột bấm xuyên qua
-GLASS_VIDEO_BG = "rgba(10,12,16,70)"
+GLASS_VIDEO_BG = "rgba(10,12,16,20)"
 
 
 def natural_key(text):
@@ -839,9 +839,9 @@ class MainWindow(QMainWindow):
             return
         self._remember_position()
         self.current = path
-        # Kính mờ: file nhạc thì giữ khung video ẩn (không chớp nền đen giữa 2 bài), file khác thì hiện khung
+        # Kính mờ: file nhạc thì giữ kính (không chớp nền đen giữa 2 bài), file khác thì về nền đặc và hiện khung
         # video trước khi mở để mpv có chỗ vẽ ngay; mở xong biết chắc có hình hay không thì chỉnh lại.
-        self.view.set_see_through(self.glass_on() and os.path.splitext(path)[1].lower() in ff.AUDIO_EXTS)
+        self._apply_glass(no_video=os.path.splitext(path)[1].lower() in ff.AUDIO_EXTS)
         start = self.settings.resume_position(path)
         log.info("Mở file: %s%s", path, f" (xem tiếp từ {fmt_time(start)})" if start else "")
         try:
@@ -1093,7 +1093,7 @@ class MainWindow(QMainWindow):
             self._layout_overlays()
         else:
             self.overlay.music.clear()
-        self._update_see_through()
+        self._apply_glass()
 
     def _show_idle_text(self):
         self.overlay.music.clear()
@@ -1101,7 +1101,7 @@ class MainWindow(QMainWindow):
         self.seek.set_duration(0)
         self.overlay.bar.seek.set_duration(0)
         self._last_duration = 0.0
-        self._update_see_through()
+        self._apply_glass()
 
     # ================================================================== âm lượng, tốc độ
 
@@ -1252,28 +1252,30 @@ class MainWindow(QMainWindow):
         log.info("Giao diện kính mờ: %s", "bật" if self.glass_on() else "tắt")
         self.overlay.toast.show_text("Đã bật giao diện kính mờ" if self.glass_on() else "Đã tắt giao diện kính mờ")
 
-    def _apply_glass(self):
-        on = self.glass_on()
-        self.video_box.setStyleSheet(f"#videobox {{ background: {GLASS_VIDEO_BG if on else 'black'}; }}")
-        self.controls.setStyleSheet(f"#controls {{ background: {GLASS_BAR_BG if on else CONTROLS_BG}; }}"
-                                    + BUTTON_STYLE)
-        self.top.set_glass(on)
-        self.panel.set_glass(on)
-        self.overlay.music.set_glass(on)
+    def _apply_glass(self, no_video=None):
+        """Kính mờ chỉ dùng lúc không có hình (nghe nhạc, chưa mở file). Xem video thì nền đặc như cũ:
+        thanh trong mờ đè lên video khó xem (người dùng yêu cầu). no_video=None: hỏi bộ phát."""
+        if no_video is None:
+            no_video = not (self.current and self.player.has_video())
+        on = self.glass_on() and no_video
+        if on != getattr(self, "_glass_shown", None):
+            self._glass_shown = on
+            self.video_box.setStyleSheet(f"#videobox {{ background: {GLASS_VIDEO_BG if on else 'black'}; }}")
+            self.controls.setStyleSheet(f"#controls {{ background: {GLASS_BAR_BG if on else CONTROLS_BG}; }}"
+                                        + BUTTON_STYLE)
+            self.top.set_glass(on)
+            self.panel.set_glass(on)
+            self.overlay.music.set_glass(on)
+            if self.glass_supported and self.windowHandle():
+                winapi.set_glass(self._hwnd(), on)
+        self.view.set_see_through(on)  # Qt vẽ khung video đặc: không có hình thì ẩn đi cho thấy kính
         if self.glass_action:
-            self.glass_action.setChecked(on)
-        self._update_see_through()
-        if self.glass_supported and self.windowHandle():
-            winapi.set_glass(self._hwnd(), on)
-
-    def _update_see_through(self):
-        """Khung video trong suốt (thấy kính) khi bật kính mà không có hình: nghe nhạc, chưa mở file."""
-        self.view.set_see_through(self.glass_on() and not (self.current and self.player.has_video()))
+            self.glass_action.setChecked(self.glass_on())
 
     def showEvent(self, event):
         super().showEvent(event)
         if self.glass_supported:  # cửa sổ có thể vừa được tạo lại (cửa sổ nhỏ): đặt lại kính cho cửa sổ mới
-            winapi.set_glass(self._hwnd(), self.glass_on())
+            winapi.set_glass(self._hwnd(), bool(getattr(self, "_glass_shown", False)))
 
     def toggle_pin(self):
         self.set_pinned(not self.settings["always_on_top"])

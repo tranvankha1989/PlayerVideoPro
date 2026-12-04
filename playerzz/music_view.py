@@ -18,7 +18,7 @@ from . import ffmpeg_ops as ff
 log = logging.getLogger(__name__)
 NO_COVER_BG, NO_COVER_ACCENT = "#1d2026", "#e0703a"
 COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
-GLASS_BG_ALPHA = 120  # độ đậm màu nền trên kính mờ (0-255)
+GLASS_BG_ALPHA = 60  # độ đậm màu nền trên kính mờ (0-255)
 BAR_GAP = 3
 FALL = 0.05  # cột hạ xuống từ từ (mỗi khung), lên thì lên ngay
 
