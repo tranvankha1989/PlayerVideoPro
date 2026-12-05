@@ -245,6 +245,43 @@ class DeployTests(unittest.TestCase):
                 updater.deploy_to(self.target, timeout=1)
         self.assertEqual(self._read(self.target), b"MZ old onefile")
         self.assertTrue(os.path.exists(os.path.join(self.internal, "stale.dll")))
+        self._assert_no_leftovers()
+
+    def test_locked_runtime_keeps_old_install(self):
+        # 05/12: người dùng mở lại bản cũ giữa lúc cập nhật, thư mục _internal bị khóa
+        self._write(os.path.join(self.internal, "python311.dll"), b"old dll")
+        real_replace = os.replace
+
+        def replace(src, dst):
+            if updater._same(src, self.internal):
+                raise PermissionError("khóa")
+            return real_replace(src, dst)
+
+        with self._as_onefile(), patch.object(updater.os, "replace", side_effect=replace):
+            with self.assertRaises(OSError):
+                updater.deploy_to(self.target, timeout=0.6)
+        self.assertEqual(self._read(self.target), b"MZ old onefile")
+        self.assertEqual(self._read(os.path.join(self.internal, "python311.dll")), b"old dll")
+        self._assert_no_leftovers()
+
+    def test_old_exe_renamed_before_runtime_swap(self):
+        seen = []
+        real_copy = updater.copy_with_retry
+
+        def copy(source, target, timeout=30.0):
+            seen.append(os.path.exists(self.target))  # lúc thay thư viện, exe cũ không còn ở chỗ mở được
+            return real_copy(source, target, timeout)
+
+        self._write(self.target + ".old", b"rac")  # lần trước còn sót
+        with self._as_onefile(), patch.object(updater, "copy_with_retry", side_effect=copy):
+            updater.deploy_to(self.target, timeout=1)
+        self.assertEqual(seen, [False])
+        self.assertEqual(self._read(self.target), b"MZ launcher")
+        self._assert_no_leftovers()
+
+    def _assert_no_leftovers(self):
+        for path in (self.internal + ".old", self.internal + ".new", self.target + ".old"):
+            self.assertFalse(os.path.exists(path), path)
 
     def test_without_bundled_launcher_copies_exe(self):
         with patch.multiple(updater.sys, frozen=True, _MEIPASS=self.mei, executable=self.carrier, create=True), \

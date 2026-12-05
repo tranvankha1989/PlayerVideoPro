@@ -11,6 +11,7 @@ Quy trình (chỉ với bản exe):
 """
 import ctypes
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ from dataclasses import dataclass
 
 
 from .config import APP_VERSION, UPDATE_REPO
+
+log = logging.getLogger(__name__)
 
 ASSET_NAME = "PlayerzzVideo.exe"
 CHECKSUM_NAME = ASSET_NAME + ".sha256"
@@ -260,6 +263,8 @@ def deploy_to(target, timeout=30.0):
     giải nén). Từ đó mỗi lần mở app không phải giải nén nữa. Không kèm exe kiểu thư mục: chép nguyên exe như cũ.
 
     Hỏng giữa chừng thì trả lại như trước (bản cũ vẫn mở được) rồi ném OSError.
+    Exe cũ được đổi tên ra chỗ khác TRƯỚC khi đụng tới _internal: người dùng mở lại app trong lúc cập nhật
+    (đã gặp 05/12) thì không chạy được bản cũ để khóa file. Trả lại chỉ bằng đổi tên, không xóa gì của bản cũ.
     """
     folder = os.path.dirname(target)
     os.makedirs(folder, exist_ok=True)
@@ -270,26 +275,42 @@ def deploy_to(target, timeout=30.0):
     base = sys._MEIPASS
     internal = os.path.join(folder, RUNTIME_DIR)
     staging, old = internal + ".new", internal + ".old"
+    # đang chạy ngay tại chỗ cài: exe đang chạy đổi tên được, --cleanup xóa sau
+    old_exe = update_path(target) if _same(target, sys.executable) else target + ".old"
     for path in (staging, old):
         shutil.rmtree(path, ignore_errors=True)
+    _remove_quietly(target + ".old")
     shutil.copytree(base, staging, ignore=lambda d, names: [BUNDLED_RUNTIME] if _same(d, base) else [])
-    if os.path.isdir(internal):
-        _retry(lambda: os.replace(internal, old), timeout)  # app cũ vừa thoát, file có thể còn bị khóa vài giây
-    os.replace(staging, internal)
-    renamed = None
+    done = []  # các lần đổi tên đã làm (từ, tới), để trả lại theo thứ tự ngược
     try:
-        if _same(target, sys.executable):  # đang chạy ngay tại chỗ cài: exe đang chạy đổi tên được, xóa sau
-            renamed = update_path(target)
-            os.replace(target, renamed)
+        if os.path.exists(target):
+            _retry(lambda: os.replace(target, old_exe), timeout)  # exe đang chạy vẫn đổi tên được
+            done.append((target, old_exe))
+        if os.path.isdir(internal):
+            _retry(lambda: os.replace(internal, old), timeout)  # app cũ vừa thoát, file có thể còn bị khóa vài giây
+            done.append((internal, old))
+        os.replace(staging, internal)
+        done.append((staging, internal))
         copy_with_retry(launcher, target, timeout)
     except OSError:
-        shutil.rmtree(internal, ignore_errors=True)
-        if os.path.isdir(old):
-            os.replace(old, internal)
-        if renamed and not os.path.exists(target):
-            os.replace(renamed, target)
+        _remove_quietly(target)  # exe mới chép dở (nếu có)
+        for source, dest in reversed(done):
+            try:
+                _retry(lambda: os.replace(dest, source), 5.0)
+            except OSError:
+                log.exception("Không trả lại được %s", source)
+        shutil.rmtree(staging, ignore_errors=True)
         raise
     shutil.rmtree(old, ignore_errors=True)
+    if not _same(old_exe, sys.executable):
+        _remove_quietly(old_exe)  # còn bị bản cũ đang chạy giữ thì để lần cập nhật sau xóa
+
+
+def _remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def copy_self_to(target):
@@ -435,6 +456,7 @@ def install_update(target, wait_pids, version=APP_VERSION, timeout=30.0):
         else:
             ok = elevated_copy(source, target) == 0
     except OSError:
+        log.exception("Đặt bản mới vào chỗ cài bị lỗi")
         ok = False
     if ok:
         launch([target, "--updated", version, "--cleanup", source])
