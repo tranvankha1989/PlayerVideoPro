@@ -3,9 +3,11 @@ import ctypes
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QTimer, Qt, Signal, QObject
 from PySide6.QtGui import QColor, QPalette
@@ -89,7 +91,88 @@ def send_to_running(message, wait_reply=True):
     return ok
 
 
-def start_server(window):
+_primary_mutex = None  # giữ suốt đời tiến trình: Windows tự trả khi tiến trình thoát
+
+
+def become_primary():
+    """Giành quyền mở cửa sổ (mutex có tên). Chọn nhiều file trong Explorer thì Windows chạy mỗi file một
+    tiến trình CÙNG LÚC: trước đây cái nào cũng chưa thấy cửa sổ nào nên mỗi cái mở một cửa sổ (đã gặp 26/12)."""
+    global _primary_mutex
+    if _primary_mutex:
+        return True
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, f"Local\\{SERVER_NAME}-window")
+    if not handle:
+        return True  # không tạo được mutex: cứ mở như trước
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: tiến trình khác đang / sắp mở cửa sổ
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    _primary_mutex = handle
+    return True
+
+
+def hand_over(files, launched, timeout=20.0):
+    """True nếu đã đưa file sang cửa sổ đang chạy (tiến trình này thoát). False: tiến trình này mở cửa sổ.
+    Tiến trình khác đang khởi động cửa sổ thì chờ nó sẵn sàng (vài giây) rồi gửi file sang."""
+    deadline = time.monotonic() + timeout
+    while True:
+        if send_to_running({"files": files, "launched": launched}):
+            return True
+        if become_primary():
+            return False
+        if time.monotonic() >= deadline:
+            log.warning("Chờ cửa sổ đang khởi động quá %d giây: mở cửa sổ mới", timeout)
+            return False
+        time.sleep(0.2)
+
+
+def natural_key(path):
+    """Sắp xếp như Explorer: "Bai 2" trước "Bai 10"."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", os.path.normcase(path))]
+
+
+class OpenBatcher:
+    """Gom file của các lần mở gần như cùng lúc (chọn nhiều file rồi Enter / Mở bằng) thành một lượt:
+    phát file đầu tiên (theo thứ tự tên), các file sau chờ trong danh sách phát."""
+    BURST = 3.0  # các lần mở bắt đầu cách nhau dưới 3 giây: cùng một lượt chọn
+    DELAY = 600  # ms chờ thêm file sau lần nhận cuối
+
+    def __init__(self, window):
+        self.window = window
+        self.pending = []
+        self.burst_at = None
+        self.flushed = False
+        self.timer = QTimer(window)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(self.DELAY)
+        self.timer.timeout.connect(self.flush)
+
+    def add(self, files, launched=None):
+        if not files:
+            return
+        launched = time.time() if launched is None else launched
+        same = self.burst_at is not None and abs(launched - self.burst_at) <= self.BURST
+        if same and self.flushed:  # đến trễ của lượt đã phát: chỉ thêm vào danh sách
+            self.window.add_and_play(sorted(files, key=natural_key), play=False)
+            return
+        if not same:
+            if self.pending:
+                self.flush()
+            self.burst_at, self.flushed = launched, False
+        self.pending += files
+        self.timer.start()
+
+    def flush(self):
+        self.timer.stop()
+        files, self.pending = sorted(self.pending, key=natural_key), []
+        self.flushed = True
+        if files:
+            log.info("Mở %d file: phát file đầu, %d file chờ trong danh sách", len(files), len(files) - 1)
+            self.window.add_and_play(files)
+
+
+def start_server(window, batcher):
     QLocalServer.removeServer(SERVER_NAME)
     server = QLocalServer(window)
 
@@ -113,8 +196,8 @@ def start_server(window):
                 return
             files = [f for f in message.get("files", []) if os.path.exists(f)]
             log.info("Lần mở mới gửi sang %d file", len(files))
-            if files:
-                window.add_and_play(files)
+            launched = message.get("launched")
+            batcher.add(files, launched if isinstance(launched, (int, float)) else None)
             if window.isMinimized():
                 window.showNormal()
             window.raise_()
@@ -326,6 +409,7 @@ def ensure_components():
 # ------------------------------------------------------------------ main
 
 def main():
+    launched = time.time()
     argv = sys.argv[1:]
     args = updater.parse_args(argv)
     if "copy-to" in args:  # tiến trình phụ có quyền quản trị: chỉ chép file exe rồi thoát
@@ -357,7 +441,7 @@ def main():
     if "cleanup" in args:
         threading.Thread(target=updater.cleanup, args=(args["cleanup"],), daemon=True).start()
 
-    if send_to_running({"files": files}):
+    if hand_over(files, launched):
         return  # đã có cửa sổ đang chạy: đưa file sang đó
     settings = Settings()
     if maybe_install(args, settings, files):
@@ -383,9 +467,9 @@ def main():
         return
     window.closing.connect(logs.exit_watchdog)  # đóng bị treo thì buộc thoát, không để chạy ngầm
     window.show()
-    window._server = start_server(window)  # sau khi cửa sổ hiện; giữ tham chiếu để máy chủ không bị thu hồi
-    if files:
-        QTimer.singleShot(200, lambda: window.add_and_play(files))
+    batcher = OpenBatcher(window)
+    window._server = start_server(window, batcher)  # sau khi cửa sổ hiện; giữ tham chiếu để máy chủ không bị thu hồi
+    batcher.add(files, launched)  # các tiến trình mở cùng lượt đang chờ sẽ gửi file sang ngay sau đây
     if args.get("updated"):
         QTimer.singleShot(800, lambda: window.overlay.toast.show_text(f"Đã cập nhật lên bản {args['updated']}", 4000))
     if updater.can_self_update():

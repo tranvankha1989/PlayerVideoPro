@@ -826,8 +826,8 @@ class MainWindow(QMainWindow):
             self.settings.update(last_folder=folder)
             self.add_and_play(files)
 
-    def add_and_play(self, paths):
-        """Thêm file (hoặc mọi file trong thư mục) vào danh sách rồi phát file đầu tiên."""
+    def add_and_play(self, paths, play=True):
+        """Thêm file (hoặc mọi file trong thư mục) vào danh sách rồi phát file đầu tiên (play=False: chỉ thêm)."""
         files = []
         for p in paths:
             files += media_files_in(p) if os.path.isdir(p) else [p]
@@ -836,7 +836,8 @@ class MainWindow(QMainWindow):
             return
         for f in files:
             self._playlist_add(f)
-        self.play_path(files[0])
+        if play:
+            self.play_path(files[0])
 
     def play_path(self, path):
         if not path or not os.path.isfile(path):
