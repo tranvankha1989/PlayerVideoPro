@@ -1,5 +1,5 @@
 ## Có gì mới
-- Cập nhật an toàn hơn: nếu lỡ mở app hoặc mở video đúng lúc app đang tự cập nhật, app không còn bị hỏng (lỗi "Failed to load Python DLL"). Cập nhật không xong thì app giữ nguyên bản cũ, vẫn mở được bình thường.
+- Mở nhiều file cùng lúc: chọn nhiều file trong thư mục rồi mở bằng PlayerVideo thì chỉ hiện MỘT cửa sổ. App phát file đầu tiên (theo thứ tự tên), các file còn lại chờ sẵn trong danh sách phát. Trước đây mỗi file mở một cửa sổ riêng.
 
 ## Cài đặt
 Máy mới: tải PlayerzzVideo_Setup.exe ở mục "Bộ cài đặt" (kèm sẵn bộ phát video và FFmpeg).
